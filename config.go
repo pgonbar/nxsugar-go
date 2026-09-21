@@ -320,7 +320,7 @@ func (s *ServerFromConfig) AddService(name string) (*Service, error) {
 	svcfg, ok := configServer.Services[name]
 	if !ok {
 		err := fmt.Errorf(MissingConfigErr, "services."+name)
-		LogWithFields(ErrorLevel, "config", ei.M{"type": "missing_param", "error": err.Error()}, "missing config param")
+		LogWithFields(ErrorLevel, "config", ei.M{"type": "missing_param", "error.message": err.Error()}, "missing config param")
 		return nil, err
 	}
 	if svcfg.Version == "" {
@@ -376,7 +376,7 @@ func NewServiceFromConfig(name string) (*Service, error) {
 	svc, ok := configServer.Services[name]
 	if !ok {
 		err := fmt.Errorf(MissingConfigErr, "services."+name)
-		LogWithFields(ErrorLevel, "config", ei.M{"type": "missing_param", "error": err.Error()}, "missing config param")
+		LogWithFields(ErrorLevel, "config", ei.M{"type": "missing_param", "error.message": err.Error()}, "missing config param")
 		return nil, err
 	}
 	if svc.Version == "" {
