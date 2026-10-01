@@ -169,7 +169,7 @@ func (s *Server) AddSharedSchemaFromFile(id string, file string) error {
 	contents, err := ioutil.ReadFile(file)
 	if err != nil {
 		err = fmt.Errorf("error adding shared jsonschema (%s) from file (%s): %s", id, file, err.Error())
-		s.LogWithFields(ErrorLevel, ei.M{"type": "shared_file", "error.message": err.Error()}, "error adding shared schema from file")
+		logEvent(context.Background(), ErrorLevel, s.logPath, EventSchemaSharedFileFailed, "shared schema file could not be loaded", err.Error(), errClassInvalidInput, ei.M{"type": "shared_file", "schema.id": id, "schema.file": file})
 		return err
 	}
 	return s.addSharedSchema(id, string(contents))
@@ -181,13 +181,13 @@ func (s *Server) addSharedSchema(id string, schema string) error {
 	}
 	if _, ok := s.sharedSchemas[id]; ok {
 		err := fmt.Errorf("error adding shared jsonschema (%s): an schema with given id already exists", id)
-		s.LogWithFields(ErrorLevel, ei.M{"type": "adding_shared", "error.message": err.Error()}, "error adding shared schema")
+		logEvent(context.Background(), ErrorLevel, s.logPath, EventSchemaSharedAddFailed, "shared schema already exists", err.Error(), errClassConflict, ei.M{"type": "adding_shared", "schema.id": id})
 		return err
 	}
 	loader, err := getSchemaLoaderFromJson(schema)
 	if err != nil {
 		err = fmt.Errorf("error adding shared jsonschema (%s): %s", id, err.Error())
-		s.LogWithFields(ErrorLevel, ei.M{"type": "adding_shared", "error.message": err.Error()}, "error adding shared schema")
+		logEvent(context.Background(), ErrorLevel, s.logPath, EventSchemaSharedAddFailed, "shared schema invalid", err.Error(), errClassInvalidInput, ei.M{"type": "adding_shared", "schema.id": id})
 		return err
 	}
 	s.sharedSchemas[id] = loader
@@ -239,14 +239,14 @@ func (s *Server) Serve() error {
 	_, err := url.Parse(s.Url)
 	if err != nil {
 		err = fmt.Errorf("invalid nexus url (%s): %s", s.Url, err.Error())
-		s.LogWithFields(ErrorLevel, ei.M{"type": "invalid_url", "error.message": err.Error()}, "invalid nexus url")
+		logEvent(context.Background(), ErrorLevel, s.logPath, EventConfigInvalidURL, "invalid nexus url", err.Error(), errClassInvalidInput, ei.M{"type": "invalid_url", "url.full": s.Url})
 		return err
 	}
 
 	// Check services
 	if s.services == nil || len(s.services) == 0 {
 		err = fmt.Errorf("no services to serve")
-		s.LogWithFields(ErrorLevel, ei.M{"type": "no_services", "error.message": err.Error()}, "no services to serve")
+		logEvent(context.Background(), ErrorLevel, s.logPath, EventConfigNoServices, "no services to serve", err.Error(), errClassInvalidInput, ei.M{"type": "no_services"})
 		return err
 	}
 
@@ -257,10 +257,10 @@ func (s *Server) Serve() error {
 	s.connLock.Unlock()
 	if err != nil {
 		if err == nxcli.ErrVersionIncompatible {
-			s.LogWithFields(WarnLevel, ei.M{"type": "incompatible_version", "url.full": s.Url, "client_version": fmt.Sprint(nxcli.Version), "server_version": fmt.Sprint(s.nc.NexusVersion)}, "incompatible nexus version")
+			logEvent(context.Background(), WarnLevel, s.logPath, EventNexusVersionIncompatible, "incompatible nexus server version", "", "", ei.M{"type": "incompatible_version", "url.full": s.Url, "client_version": fmt.Sprint(nxcli.Version), "server_version": fmt.Sprint(s.nc.NexusVersion)})
 		} else {
 			err = fmt.Errorf("can't connect to nexus server (%s): %s", s.Url, err.Error())
-			s.LogWithFields(ErrorLevel, ei.M{"type": "connection_error", "error.message": err.Error()}, "connection to nexus failed")
+			logEvent(context.Background(), ErrorLevel, s.logPath, EventNexusConnectionFailed, "connection to nexus failed", err.Error(), errClassConnection, ei.M{"type": "connection_error", "url.full": s.Url})
 			return err
 		}
 	}
@@ -272,7 +272,7 @@ func (s *Server) Serve() error {
 	s.connLock.Unlock()
 	if err != nil {
 		err = fmt.Errorf("can't login to nexus server (%s) as (%s): %s", s.Url, s.User, err.Error())
-		s.LogWithFields(ErrorLevel, ei.M{"type": "login_error", "error.message": err.Error()}, "nexus login failed")
+		logEvent(context.Background(), ErrorLevel, s.logPath, EventNexusLoginFailed, "nexus login failed", err.Error(), errClassUnauthorized, ei.M{"type": "login_error", "url.full": s.Url, "nexus.user": s.User})
 
 		return err
 	}
@@ -290,12 +290,12 @@ func (s *Server) Serve() error {
 		signalChan := make(chan os.Signal, 1)
 		signal.Notify(signalChan, os.Interrupt)
 		<-signalChan
-		s.LogWithFields(DebugLevel, ei.M{"type": "graceful_requested"}, "received SIGINT: stop gracefuly")
+		logEvent(context.Background(), DebugLevel, s.logPath, EventNexusGracefulRequested, "graceful stop requested by signal", "", "", ei.M{"type": "graceful_requested"})
 		for _, svc := range s.services {
 			svc.GracefulStop()
 		}
 		<-signalChan
-		s.LogWithFields(DebugLevel, ei.M{"type": "stop_requested"}, "received SIGINT again: stop")
+		logEvent(context.Background(), DebugLevel, s.logPath, EventNexusStopRequested, "hard stop requested by signal", "", "", ei.M{"type": "stop_requested"})
 		for _, svc := range s.services {
 			svc.Stop()
 		}

@@ -1,6 +1,7 @@
 package nxsugar
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/ioutil"
@@ -56,7 +57,7 @@ func (s *Service) AddSharedSchemaFromFile(id string, file string) error {
 	contents, err := ioutil.ReadFile(file)
 	if err != nil {
 		err = fmt.Errorf("error adding shared jsonschema (%s) from file (%s): %s", id, file, err.Error())
-		s.LogWithFields(ErrorLevel, ei.M{"type": "shared_file", "error.message": err.Error()}, "error adding shared schema from file")
+		logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventSchemaSharedFileFailed, "shared schema file could not be loaded", err.Error(), errClassInvalidInput, ei.M{"type": "shared_file", "schema.id": id, "schema.file": file})
 		return err
 	}
 	return s.addSharedSchema(id, string(contents))
@@ -68,13 +69,13 @@ func (s *Service) addSharedSchema(id string, schema string) error {
 	}
 	if _, ok := s.sharedSchemas[id]; ok {
 		err := fmt.Errorf("error adding shared jsonschema (%s): an schema with given id already exists", id)
-		s.LogWithFields(ErrorLevel, ei.M{"type": "adding_shared", "error.message": err.Error()}, "error adding shared schema")
+		logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventSchemaSharedAddFailed, "shared schema already exists", err.Error(), errClassConflict, ei.M{"type": "adding_shared", "schema.id": id})
 		return err
 	}
 	loader, err := getSchemaLoaderFromJson(schema)
 	if err != nil {
 		err = fmt.Errorf("error adding shared jsonschema (%s): %s", id, err.Error())
-		s.LogWithFields(ErrorLevel, ei.M{"type": "adding_shared", "error.message": err.Error()}, "error adding shared schema")
+		logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventSchemaSharedAddFailed, "shared schema invalid", err.Error(), errClassInvalidInput, ei.M{"type": "adding_shared", "schema.id": id})
 		return err
 	}
 	s.sharedSchemas[id] = loader

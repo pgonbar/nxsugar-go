@@ -1,6 +1,7 @@
 package nxsugar
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -287,8 +288,7 @@ If the config has not been previously parsed `NewServerFromConfig` parses it.
 func NewServerFromConfig() (*ServerFromConfig, error) {
 	parseFlags()
 	if err, errM := parseConfig(); err != nil {
-		errM["error"] = err.Error()
-		LogWithFields(ErrorLevel, "config", errM, "invalid config")
+		logEvent(context.Background(), ErrorLevel, "config", EventConfigInvalid, "config file invalid", err.Error(), errClassInvalidInput, errM)
 		return nil, err
 	}
 	return &ServerFromConfig{
@@ -320,7 +320,7 @@ func (s *ServerFromConfig) AddService(name string) (*Service, error) {
 	svcfg, ok := configServer.Services[name]
 	if !ok {
 		err := fmt.Errorf(MissingConfigErr, "services."+name)
-		LogWithFields(ErrorLevel, "config", ei.M{"type": "missing_param", "error.message": err.Error()}, "missing config param")
+		logEvent(context.Background(), ErrorLevel, "config", EventConfigMissingParam, "service missing from config file", err.Error(), errClassInvalidInput, ei.M{"type": "missing_param"})
 		return nil, err
 	}
 	if svcfg.Version == "" {
@@ -369,14 +369,13 @@ If the config has not been previously parsed `NewServiceFromConfig` parses it.
 func NewServiceFromConfig(name string) (*Service, error) {
 	parseFlags()
 	if err, errM := parseConfig(); err != nil {
-		errM["error"] = err.Error()
-		LogWithFields(ErrorLevel, "config", errM, "invalid config")
+		logEvent(context.Background(), ErrorLevel, "config", EventConfigInvalid, "config file invalid", err.Error(), errClassInvalidInput, errM)
 		return nil, err
 	}
 	svc, ok := configServer.Services[name]
 	if !ok {
 		err := fmt.Errorf(MissingConfigErr, "services."+name)
-		LogWithFields(ErrorLevel, "config", ei.M{"type": "missing_param", "error.message": err.Error()}, "missing config param")
+		logEvent(context.Background(), ErrorLevel, "config", EventConfigMissingParam, "service missing from config file", err.Error(), errClassInvalidInput, ei.M{"type": "missing_param"})
 		return nil, err
 	}
 	if svc.Version == "" {
@@ -406,8 +405,7 @@ If the config has not been previously parsed `GetConfig` parses it.
 func GetConfig() (map[string]interface{}, error) {
 	parseFlags()
 	if err, errM := parseConfig(); err != nil {
-		errM["error"] = err.Error()
-		LogWithFields(ErrorLevel, "config", errM, "invalid config")
+		logEvent(context.Background(), ErrorLevel, "config", EventConfigInvalid, "config file invalid", err.Error(), errClassInvalidInput, errM)
 		return nil, err
 	}
 	return config, nil

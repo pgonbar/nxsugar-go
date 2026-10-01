@@ -304,8 +304,8 @@ func (s *Service) addMethod(name string, schema *Schema, f func(*Task) (interfac
 	if schema != nil {
 		err, errM := s.addSchemaToMethod(name, schema)
 		if err != nil {
-			errM["error.message"] = err.Error()
-			s.LogWithFields(ErrorLevel, errM, "error adding schema to method")
+			errM["rpc.method"] = name
+			logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventSchemaMethodAddFailed, "method schema could not be registered", err.Error(), errClassInvalidInput, errM)
 			return err
 		}
 	}
@@ -337,7 +337,7 @@ func (s *Service) initMethods() {
 
 			_, err := t.SendResultCtx(t.Ctx, sendRes)
 			if err != nil {
-				s.LogWithFieldsCtx(t.Ctx, ErrorLevel, ei.M{"type": "send_result", "rpc.service": t.Path, "rpc.method": t.Method, "error.message": err.Error()}, "could not send result")
+				logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusResultSendFailed, "could not send result to caller", err.Error(), "", ei.M{"type": "send_result", "rpc.service": t.Path, "rpc.method": t.Method})
 				t.SendErrorCtx(t.Ctx, ErrInternal, "could not send result", nil)
 			}
 		},
@@ -361,7 +361,7 @@ func (s *Service) initMethods() {
 				"stats":         *s.stats,
 			})
 			if err != nil {
-				s.LogWithFieldsCtx(t.Ctx, ErrorLevel, ei.M{"type": "send_result", "rpc.service": t.Path, "rpc.method": t.Method, "error.message": err.Error()}, "could not send result")
+				logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusResultSendFailed, "could not send result to caller", err.Error(), "", ei.M{"type": "send_result", "rpc.service": t.Path, "rpc.method": t.Method})
 				t.SendErrorCtx(t.Ctx, ErrInternal, "could not send result", nil)
 			}
 		},
@@ -373,7 +373,7 @@ func (s *Service) initMethods() {
 		f: func(t *Task) {
 			_, err := t.SendResultCtx(t.Ctx, "pong")
 			if err != nil {
-				s.LogWithFieldsCtx(t.Ctx, ErrorLevel, ei.M{"type": "send_result", "rpc.service": t.Path, "rpc.method": t.Method, "error.message": err.Error()}, "could not send result")
+				logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusResultSendFailed, "could not send result to caller", err.Error(), "", ei.M{"type": "send_result", "rpc.service": t.Path, "rpc.method": t.Method})
 				t.SendErrorCtx(t.Ctx, ErrInternal, "could not send result", nil)
 			}
 		},
@@ -396,12 +396,12 @@ func defMethodWrapper(f func(*Task) (interface{}, *JsonRpcErr)) func(*Task) {
 		if err != nil {
 			_, serr := t.SendErrorCtx(t.Ctx, err.Cod, err.Mess, err.Dat)
 			if serr != nil {
-				t.Service.LogWithFieldsCtx(t.Ctx, ErrorLevel, ei.M{"type": "send_error", "rpc.service": t.Path, "rpc.method": t.Method, "error.message": serr.Error()}, "could not send error")
+				logEvent(t.Ctx, ErrorLevel, t.Service.Name+"/"+t.Service.Path, EventNexusErrorSendFailed, "could not send error to caller", serr.Error(), "", ei.M{"type": "send_error", "rpc.service": t.Path, "rpc.method": t.Method})
 			}
 		} else {
 			_, serr := t.SendResultCtx(t.Ctx, res)
 			if serr != nil {
-				t.Service.LogWithFieldsCtx(t.Ctx, ErrorLevel, ei.M{"type": "send_result", "rpc.service": t.Path, "rpc.method": t.Method, "error.message": serr.Error()}, "could not send result")
+				logEvent(t.Ctx, ErrorLevel, t.Service.Name+"/"+t.Service.Path, EventNexusResultSendFailed, "could not send result to caller", serr.Error(), "", ei.M{"type": "send_result", "rpc.service": t.Path, "rpc.method": t.Method})
 				t.SendErrorCtx(t.Ctx, ErrInternal, "could not send result", nil)
 			}
 		}
@@ -432,16 +432,16 @@ func ReplyToWrapper(f func(*Task) (interface{}, *JsonRpcErr)) func(*Task) (inter
 		t.Tags["@local-repliedTo"] = true
 		_, err := t.Accept()
 		if err != nil {
-			t.Service.LogWithFieldsCtx(t.Ctx, WarnLevel, ei.M{"type": "reply_to_accept"}, "could not accept task: %s", err.Error())
+			logEvent(t.Ctx, WarnLevel, t.Service.Name+"/"+t.Service.Path, EventNexusReplyAcceptFailed, "could not accept task", err.Error(), "", ei.M{"type": "reply_to_accept", "rpc.method": t.Method})
 		} else if repTy == "pipe" {
 			if pipe, err := t.GetConn().PipeOpen(repPath); err != nil {
-				t.Service.LogWithFieldsCtx(t.Ctx, WarnLevel, ei.M{"type": "reply_to_accept"}, "could not open received pipeId (%s): %s", repPath, err.Error())
+				logEvent(t.Ctx, WarnLevel, t.Service.Name+"/"+t.Service.Path, EventNexusReplyAcceptFailed, "could not open reply pipe", err.Error(), "", ei.M{"type": "reply_to_accept", "rpc.method": t.Method, "reply.path": repPath})
 			} else if _, err = pipe.Write(map[string]interface{}{"result": res, "error": errm, "task": map[string]interface{}{"path": t.Path, "method": t.Method, "params": t.Params, "tags": t.Tags}}); err != nil {
-				t.Service.LogWithFieldsCtx(t.Ctx, WarnLevel, ei.M{"type": "reply_to_accept"}, "error writing response to pipe: %s", err.Error())
+				logEvent(t.Ctx, WarnLevel, t.Service.Name+"/"+t.Service.Path, EventNexusReplyAcceptFailed, "could not write response to reply pipe", err.Error(), "", ei.M{"type": "reply_to_accept", "rpc.method": t.Method, "reply.path": repPath})
 			}
 		} else if repTy == "service" {
 			if _, err := t.GetConn().TaskPush(repPath, map[string]interface{}{"result": res, "error": errm, "task": map[string]interface{}{"path": t.Path, "method": t.Method, "params": t.Params, "tags": t.Tags}}, time.Second*30, &nexus.TaskOpts{Detach: true}); err != nil {
-				t.Service.LogWithFieldsCtx(t.Ctx, WarnLevel, ei.M{"type": "reply_to_accept"}, "could not push response task to received path (%s): %s", repPath, err.Error())
+				logEvent(t.Ctx, WarnLevel, t.Service.Name+"/"+t.Service.Path, EventNexusReplyAcceptFailed, "could not push response task to reply path", err.Error(), "", ei.M{"type": "reply_to_accept", "rpc.method": t.Method, "reply.path": repPath})
 			}
 		}
 		return res, errm
@@ -609,7 +609,7 @@ func (s *Service) Serve() error {
 	// Return an error if no methods where added
 	if s.methods == nil && s.handler == nil {
 		err = fmt.Errorf("no methods to serve")
-		s.LogWithFields(ErrorLevel, ei.M{"type": "no_methods", "error.message": err.Error()}, "no methods to serve")
+		logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventConfigNoMethods, "no methods to serve", err.Error(), errClassInvalidInput, ei.M{"type": "no_methods"})
 		return err
 	}
 
@@ -618,7 +618,7 @@ func (s *Service) Serve() error {
 		_, err = url.Parse(s.Url)
 		if err != nil {
 			err = fmt.Errorf("invalid nexus url (%s): %s", s.Url, err.Error())
-			s.LogWithFields(ErrorLevel, ei.M{"type": "invalid_url", "error.message": err.Error()}, "invalid nexus url")
+			logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventConfigInvalidURL, "invalid nexus url", err.Error(), errClassInvalidInput, ei.M{"type": "invalid_url", "url.full": s.Url})
 			return err
 		}
 	}
@@ -663,10 +663,10 @@ func (s *Service) Serve() error {
 		s.connLock.Unlock()
 		if err != nil {
 			if err == nxcli.ErrVersionIncompatible {
-				s.LogWithFields(WarnLevel, ei.M{"type": "incompatible_version", "url.full": s.Url, "client_version": fmt.Sprint(nxcli.Version), "server_version": fmt.Sprint(s.nc.NexusVersion)}, "incompatible nexus version")
+				logEvent(context.Background(), WarnLevel, s.Name+"/"+s.Path, EventNexusVersionIncompatible, "incompatible nexus server version", "", "", ei.M{"type": "incompatible_version", "url.full": s.Url, "client_version": fmt.Sprint(nxcli.Version), "server_version": fmt.Sprint(s.nc.NexusVersion)})
 			} else {
 				err = fmt.Errorf("can't connect to nexus server (%s): %s", s.Url, err.Error())
-				s.LogWithFields(ErrorLevel, ei.M{"type": "connection_error", "error.message": err.Error()}, "connection to nexus failed")
+				logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventNexusConnectionFailed, "connection to nexus failed", err.Error(), errClassConnection, ei.M{"type": "connection_error", "url.full": s.Url})
 				return err
 			}
 		}
@@ -679,7 +679,7 @@ func (s *Service) Serve() error {
 		s.connLock.Unlock()
 		if err != nil {
 			err = fmt.Errorf("can't login to nexus server (%s) as (%s): %s", s.Url, s.User, err.Error())
-			s.LogWithFields(ErrorLevel, ei.M{"type": "login_error", "error.message": err.Error()}, "nexus login failed")
+			logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventNexusLoginFailed, "nexus login failed", err.Error(), errClassUnauthorized, ei.M{"type": "login_error", "url.full": s.Url, "nexus.user": s.User})
 			return err
 		}
 		s.connId = s.nc.Id()
@@ -687,7 +687,7 @@ func (s *Service) Serve() error {
 	s.setState(StateServing)
 
 	// Output
-	s.LogWithFields(InfoLevel, s.logMap(), "service started")
+	logEvent(context.Background(), InfoLevel, s.Name+"/"+s.Path, EventNexusServingStarted, "nexus serving started", "", "", s.logMap())
 
 	// Serve
 	s.stats = &Stats{}
@@ -705,10 +705,10 @@ func (s *Service) Serve() error {
 			signalChan := make(chan os.Signal, 1)
 			signal.Notify(signalChan, os.Interrupt)
 			<-signalChan
-			s.LogWithFields(DebugLevel, ei.M{"type": "graceful_requested"}, "received SIGINT: stop gracefuly")
+			logEvent(context.Background(), DebugLevel, s.Name+"/"+s.Path, EventNexusGracefulRequested, "graceful stop requested by signal", "", "", ei.M{"type": "graceful_requested"})
 			s.GracefulStop()
 			<-signalChan
-			s.LogWithFields(DebugLevel, ei.M{"type": "stop_requested"}, "received SIGINT again: stop")
+			logEvent(context.Background(), DebugLevel, s.Name+"/"+s.Path, EventNexusStopRequested, "hard stop requested by signal", "", "", ei.M{"type": "stop_requested"})
 			s.Stop()
 		}()
 	}
@@ -725,7 +725,7 @@ func (s *Service) Serve() error {
 		select {
 		case <-statsTicker.C:
 			if s.debugEnabled {
-				s.LogWithFields(DebugLevel, s.logStatsMap(), "service stats")
+				logEvent(context.Background(), DebugLevel, s.Name+"/"+s.Path, EventNexusServingStats, "serving stats", "", "", s.logStatsMap())
 			}
 		case graceful = <-s.stopServeCh: // Someone called Stop() or GracefulStop()
 			if !graceful {
@@ -747,26 +747,26 @@ func (s *Service) Serve() error {
 			continue
 		case <-gracefulTimeout.C: // Graceful timeout
 			if !graceful {
-				s.LogWithFields(DebugLevel, ei.M{"type": "stop"}, "stop: done")
+				logEvent(context.Background(), DebugLevel, s.Name+"/"+s.Path, EventNexusStopCompleted, "stop completed", "", "", ei.M{"type": "stop"})
 				return nil
 			}
 			s.nc.Close()
 			err = fmt.Errorf("graceful: timeout after %s", s.GracefulExit.String())
-			s.LogWithFields(ErrorLevel, ei.M{"type": "graceful_timeout", "error.message": err.Error()}, "graceful stop timeout")
+			logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventNexusGracefulTimeout, "graceful stop timed out", err.Error(), errClassTimeout, ei.M{"type": "graceful_timeout", "graceful_exit_s": s.GracefulExit.Seconds()})
 			return err
 		case <-s.nc.GetContext().Done(): // Nexus connection ended
 			// This case can only fire when the connection context is done,
 			// so GetContext().Err() is always non-nil here.
 			if s.isStopping() {
 				if graceful {
-					s.LogWithFields(DebugLevel, ei.M{"type": "graceful"}, "graceful: done")
+					logEvent(context.Background(), DebugLevel, s.Name+"/"+s.Path, EventNexusGracefulCompleted, "graceful stop completed", "", "", ei.M{"type": "graceful"})
 				} else {
-					s.LogWithFields(DebugLevel, ei.M{"type": "stop"}, "stop: done")
+					logEvent(context.Background(), DebugLevel, s.Name+"/"+s.Path, EventNexusStopCompleted, "stop completed", "", "", ei.M{"type": "stop"})
 				}
 				return nil
 			}
 			err = fmt.Errorf("stop: nexus connection ended: %s", s.nc.GetContext().Err().Error())
-			s.LogWithFields(ErrorLevel, ei.M{"type": "connection_ended", "error.message": err.Error()}, "nexus connection ended")
+			logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventNexusConnectionEnded, "nexus connection ended", err.Error(), errClassConnection, ei.M{"type": "connection_ended"})
 			return err
 		}
 	}
@@ -794,7 +794,7 @@ func (s *Service) taskPull(n int) {
 				continue
 			}
 			if !s.isStopping() && !IsNexusErrCode(err, ErrConnClosed) { // An error ocurred (bypass if cancelled because service stop)
-				s.LogWithFields(ErrorLevel, ei.M{"type": "pull_error", "pull_index": n, "error.message": err.Error()}, "task pull failed")
+				logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventNexusPullFailed, "task pull failed", err.Error(), "", ei.M{"type": "pull_error", "pull_index": n})
 				s.nc.Close()
 			}
 			s.threadsSem.Release()
@@ -813,7 +813,7 @@ func (s *Service) taskPull(n int) {
 			if !ok { // Method not found
 				_, err = wtask.SendErrorCtx(context.Background(), ErrMethodNotFound, "", nil)
 				if err != nil {
-					s.LogWithFields(ErrorLevel, ei.M{"type": "send_error", "rpc.service": wtask.Path, "rpc.method": wtask.Method, "error.message": err.Error()}, "could not send error")
+					logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventNexusErrorSendFailed, "could not send error to caller", err.Error(), "", ei.M{"type": "send_error", "rpc.service": wtask.Path, "rpc.method": wtask.Method})
 				}
 				atomic.AddUint64(&s.stats.TasksMethodNotFound, 1)
 				s.threadsSem.Release()
@@ -842,13 +842,13 @@ func (s *Service) taskPull(n int) {
 			}
 
 			// Log pull after span is started so trace_id/span_id are available.
-			// Debug: the canonical line for the task is task_completed.
+			// Debug: the canonical line for the task is task.serve.
 			if !m.disablePullLog {
 				pullFields := ei.M{"type": "pull", "pull_index": n, "task_id": wtask.Id, "rpc.service": wtask.Path, "rpc.method": wtask.Method, "user": wtask.User}
 				if m.paramsInLogs {
 					pullFields["params"] = sanitizedParams
 				}
-				s.LogWithFieldsCtx(wtask.Ctx, DebugLevel, pullFields, "%s", wtask.Method+" pulled")
+				logEvent(wtask.Ctx, DebugLevel, s.Name+"/"+s.Path, EventTaskPulled, "task pulled", "", "", pullFields)
 			}
 			defer func() {
 				var taskErr error
@@ -871,14 +871,14 @@ func (s *Service) taskPull(n int) {
 						nerr = fmt.Errorf("pkg: %v", r)
 					}
 					stck := debug.Stack()
-					s.LogWithFieldsCtx(wtask.Ctx, ErrorLevel, ei.M{"type": "task_exception", "pull_index": n, "task_id": wtask.Id, "rpc.service": wtask.Path, "rpc.method": wtask.Method, "exception.type": fmt.Sprintf("%T", nerr), "exception.message": nerr.Error(), "exception.stacktrace": string(stck)}, "%s", wtask.Method+" panicked")
+					logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventTaskException, "task panicked", nerr.Error(), errClassInternal, ei.M{"type": "task_exception", "pull_index": n, "task_id": wtask.Id, "rpc.service": wtask.Path, "rpc.method": wtask.Method, "exception.type": fmt.Sprintf("%T", nerr), "exception.message": nerr.Error(), "exception.stacktrace": string(stck)})
 					mess := fmt.Sprintf("%s: %s", nerr.Error(), stck)
 					// Mark the response error so the deferred server-span/metrics
 					// closer sees the failure instead of recording a success.
 					wtask.Tags["@local-response-error"] = NewJsonRpcErr(ErrInternal, mess, nil)
 					_, err = wtask.SendErrorCtx(wtask.Ctx, ErrInternal, mess, nil)
 					if err != nil {
-						s.LogWithFieldsCtx(wtask.Ctx, ErrorLevel, ei.M{"type": "send_error", "rpc.service": wtask.Path, "rpc.method": wtask.Method, "error.message": err.Error()}, "could not send error")
+						logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusErrorSendFailed, "could not send error to caller", err.Error(), "", ei.M{"type": "send_error", "rpc.service": wtask.Path, "rpc.method": wtask.Method})
 					}
 				}
 			}()
@@ -892,7 +892,7 @@ func (s *Service) taskPull(n int) {
 						if reflect.DeepEqual(pactm, wtask.Params) {
 							_, err = wtask.SendResultCtx(wtask.Ctx, pact.output)
 							if err != nil {
-								s.LogWithFieldsCtx(wtask.Ctx, ErrorLevel, ei.M{"type": "send_error", "rpc.service": wtask.Path, "rpc.method": wtask.Method, "error.message": err.Error()}, "could not send error")
+								logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusErrorSendFailed, "could not send error to caller", err.Error(), "", ei.M{"type": "send_error", "rpc.service": wtask.Path, "rpc.method": wtask.Method})
 							}
 							atomic.AddUint64(&s.stats.TasksServed, 1)
 							return
@@ -901,7 +901,7 @@ func (s *Service) taskPull(n int) {
 				}
 				_, err = wtask.SendErrorCtx(wtask.Ctx, ErrPactNotDefined, ErrStr[ErrPactNotDefined], nil)
 				if err != nil {
-					s.LogWithFieldsCtx(wtask.Ctx, ErrorLevel, ei.M{"type": "send_error", "rpc.service": wtask.Path, "rpc.method": wtask.Method, "error.message": err.Error()}, "could not send error")
+					logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusErrorSendFailed, "could not send error to caller", err.Error(), "", ei.M{"type": "send_error", "rpc.service": wtask.Path, "rpc.method": wtask.Method})
 				}
 				atomic.AddUint64(&s.stats.TasksServed, 1)
 				return
@@ -913,7 +913,7 @@ func (s *Service) taskPull(n int) {
 				if err != nil { // Error with schemas
 					_, err = wtask.SendErrorCtx(wtask.Ctx, ErrInvalidParams, fmt.Sprintf("jsonschema validation failed: %s", err.Error()), nil)
 					if err != nil {
-						s.LogWithFieldsCtx(wtask.Ctx, ErrorLevel, ei.M{"type": "send_error", "rpc.service": wtask.Path, "rpc.method": wtask.Method, "error.message": err.Error()}, "could not send error")
+						logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusErrorSendFailed, "could not send error to caller", err.Error(), "", ei.M{"type": "send_error", "rpc.service": wtask.Path, "rpc.method": wtask.Method})
 					}
 					atomic.AddUint64(&s.stats.TasksServed, 1)
 					return
@@ -921,7 +921,7 @@ func (s *Service) taskPull(n int) {
 					out := fmt.Sprintf("jsonschema validation failed: %s", schemaValidationErr(result))
 					_, err = wtask.SendErrorCtx(wtask.Ctx, ErrInvalidParams, out, nil)
 					if err != nil {
-						s.LogWithFieldsCtx(wtask.Ctx, ErrorLevel, ei.M{"type": "send_error", "rpc.service": wtask.Path, "rpc.method": wtask.Method, "error.message": err.Error()}, "could not send error")
+						logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusErrorSendFailed, "could not send error to caller", err.Error(), "", ei.M{"type": "send_error", "rpc.service": wtask.Path, "rpc.method": wtask.Method})
 					}
 					atomic.AddUint64(&s.stats.TasksServed, 1)
 					return
@@ -934,7 +934,7 @@ func (s *Service) taskPull(n int) {
 				if m.testf == nil {
 					_, err = wtask.SendErrorCtx(wtask.Ctx, ErrTestingMethodNotProvided, ErrStr[ErrTestingMethodNotProvided], nil)
 					if err != nil {
-						s.LogWithFieldsCtx(wtask.Ctx, ErrorLevel, ei.M{"type": "send_error", "rpc.service": wtask.Path, "rpc.method": wtask.Method, "error.message": err.Error()}, "could not send error")
+						logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusErrorSendFailed, "could not send error to caller", err.Error(), "", ei.M{"type": "send_error", "rpc.service": wtask.Path, "rpc.method": wtask.Method})
 					}
 					atomic.AddUint64(&s.stats.TasksServed, 1)
 					return
@@ -954,10 +954,11 @@ func (s *Service) taskPull(n int) {
 				for k, v := range wtask.mergedLogFields() {
 					timeFields[k] = v
 				}
-				s.LogWithFieldsCtx(wtask.Ctx, InfoLevel, timeFields, "task exceeded time limit")
+				logEvent(wtask.Ctx, WarnLevel, s.Name+"/"+s.Path, EventTaskTimeExceeded, "task serving exceeded time limit", "", "", timeFields)
 			}
 
-			// Canonical task line: one completion record per task.
+			// Canonical task line: one completion record per task (Tipo A:
+			// event.name is outcome-blind, level carries the outcome).
 			completedFields := ei.M{"type": "task_completed", "pull_index": n, "task_id": wtask.Id, "rpc.service": wtask.Path, "rpc.method": wtask.Method, "user": wtask.User, "duration_s": took.Seconds()}
 			if m.paramsInLogs {
 				completedFields["params"] = sanitizedParams
@@ -966,24 +967,38 @@ func (s *Service) taskPull(n int) {
 				completedFields["result"] = sanitizeAndView(wtask.Tags["@local-response-result"], m.redactParams, m.paramsMaxLen)
 			}
 			// Business fields accumulated by the handler via Task.LogFields.
-			for k, v := range wtask.mergedLogFields() {
-				completedFields[k] = v
+			// A handler-provided error.type refines the class derived from the
+			// JSON-RPC code.
+			class := ""
+			merged := wtask.mergedLogFields()
+			if merged != nil {
+				if c, ok := merged["error.type"]; ok {
+					class = fmt.Sprint(c)
+					delete(merged, "error.type")
+				}
+				for k, v := range merged {
+					completedFields[k] = v
+				}
 			}
 			if wtask.Tags["@local-response-error"] != nil {
+				if class == "" {
+					if re, ok := wtask.Tags["@local-response-error"].(*JsonRpcErr); ok {
+						class = errClassFromCode(re.Cod)
+					}
+				}
 				errVal := sanitizeAndView(wtask.Tags["@local-response-error"], m.redactParams, m.paramsMaxLen)
-				completedFields["error.message"] = errVal
-				s.LogWithFieldsCtx(wtask.Ctx, ErrorLevel, completedFields, "%s", wtask.Method+" failed")
+				logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventTaskServe, "task serving failed", fmt.Sprintf("%v", errVal), class, completedFields)
 			} else {
-				s.LogWithFieldsCtx(wtask.Ctx, InfoLevel, completedFields, "%s", wtask.Method+" completed")
+				logEvent(wtask.Ctx, InfoLevel, s.Name+"/"+s.Path, EventTaskServe, "task served", "", "", completedFields)
 			}
 
 			// Validate result schema
 			if m.resSchema != nil && wtask.Tags["@local-response-result"] != nil {
 				result, err := m.resSchema.validator.Validate(gojsonschema.NewGoLoader(wtask.Tags["@local-response-result"]))
 				if err != nil {
-					s.LogWithFieldsCtx(wtask.Ctx, ErrorLevel, ei.M{"type": "output_schema_error"}, "jsonschema result validation failed: %s", err.Error())
+					logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventTaskOutputSchemaInvalid, "result schema validation failed", err.Error(), errClassInvalidInput, ei.M{"type": "output_schema_error", "rpc.method": wtask.Method})
 				} else if !result.Valid() {
-					s.LogWithFieldsCtx(wtask.Ctx, ErrorLevel, ei.M{"type": "output_schema_error"}, "jsonschema result validation failed: %s", schemaValidationErr(result))
+					logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventTaskOutputSchemaInvalid, "result schema validation failed", schemaValidationErr(result), errClassInvalidInput, ei.M{"type": "output_schema_error", "rpc.method": wtask.Method})
 				}
 			}
 
@@ -991,9 +1006,9 @@ func (s *Service) taskPull(n int) {
 			if m.errSchema != nil && wtask.Tags["@local-response-error"] != nil {
 				result, err := m.errSchema.validator.Validate(gojsonschema.NewGoLoader(wtask.Tags["@local-response-error"]))
 				if err != nil {
-					s.LogWithFieldsCtx(wtask.Ctx, ErrorLevel, ei.M{"type": "output_schema_error"}, "jsonschema error validation failed: %s", err.Error())
+					logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventTaskOutputSchemaInvalid, "error schema validation failed", err.Error(), errClassInvalidInput, ei.M{"type": "output_schema_error", "rpc.method": wtask.Method})
 				} else if !result.Valid() {
-					s.LogWithFieldsCtx(wtask.Ctx, ErrorLevel, ei.M{"type": "output_schema_error"}, "jsonschema error validation failed: %s", schemaValidationErr(result))
+					logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventTaskOutputSchemaInvalid, "error schema validation failed", schemaValidationErr(result), errClassInvalidInput, ei.M{"type": "output_schema_error", "rpc.method": wtask.Method})
 				}
 			}
 
