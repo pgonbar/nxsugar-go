@@ -803,6 +803,9 @@ func (s *Service) taskPull(n int) {
 
 		// A task has been pulled
 		atomic.AddUint64(&s.stats.TasksPulled, 1)
+		// Nexus task-table paths are dotted ("a.b."): trim once here so
+		// spans, metrics and log fields all carry the clean service form.
+		task.Path = strings.TrimSuffix(task.Path, ".")
 		wtask := &Task{Task: *task, Service: s}
 
 		// Get method or global handler
