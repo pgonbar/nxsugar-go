@@ -153,6 +153,16 @@ func TestTaskTelemetry(t *testing.T) {
 	for _, l := range logs.served(t) {
 		lines[l["rpc.method"].(string)] = l
 	}
+	// A line must be understood without opening its fields.
+	for method, want := range map[string]string{
+		"test.ok":      "test.ok ok",
+		"test.fail":    "test.fail failed: no",
+		"test.refined": "test.refined failed: already there",
+	} {
+		if got := lines[method]["msg"]; got != want {
+			t.Errorf("%s: msg = %q, want %q", method, got, want)
+		}
+	}
 	if n := len(logs.served(t)); n != len(cases) {
 		t.Errorf("got %d task.serve lines, want %d", n, len(cases))
 	}

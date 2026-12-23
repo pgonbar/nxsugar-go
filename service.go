@@ -981,7 +981,7 @@ func (s *Service) taskPanicked(n int, t *Task, r interface{}) {
 	if !ok {
 		err = fmt.Errorf("pkg: %v", r)
 	}
-	logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventTaskException, "task panicked", err.Error(), errClassInternal, ei.M{"type": "task_exception", "pull_index": n, "task_id": t.Id, "rpc.method": t.fullMethod(), "exception.type": fmt.Sprintf("%T", r), "exception.stacktrace": string(debug.Stack())})
+	logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventTaskException, t.fullMethod()+" panicked: "+err.Error(), err.Error(), errClassInternal, ei.M{"type": "task_exception", "pull_index": n, "task_id": t.Id, "rpc.method": t.fullMethod(), "exception.type": fmt.Sprintf("%T", r), "exception.stacktrace": string(debug.Stack())})
 	s.rejectTask(t, ErrInternal, err.Error())
 }
 
@@ -1007,7 +1007,7 @@ func (s *Service) finishTask(n int, t *Task, m *method, call *nxotel.Call, param
 	rpcErr, _ := t.Tags["@local-response-error"].(*JsonRpcErr)
 	if rpcErr == nil {
 		fields["duration_s"] = call.End(nil).Seconds()
-		logEvent(t.Ctx, InfoLevel, s.Name+"/"+s.Path, EventTaskServe, "task served", "", "", fields)
+		logEvent(t.Ctx, InfoLevel, s.Name+"/"+s.Path, EventTaskServe, t.fullMethod()+" ok", "", "", fields)
 		return
 	}
 	errorType := nxotel.ErrorType(rpcErr)
@@ -1016,7 +1016,11 @@ func (s *Service) finishTask(n int, t *Task, m *method, call *nxotel.Call, param
 	}
 	fields["duration_s"] = call.EndWithType(rpcErr, errorType).Seconds()
 	fields["rpc.status_code"] = strconv.Itoa(rpcErr.Cod)
-	logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventTaskServe, "task serving failed", rpcErr.Error(), errorType, fields)
+	reason := rpcErr.Mess
+	if reason == "" {
+		reason = rpcErr.Error()
+	}
+	logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventTaskServe, t.fullMethod()+" failed: "+reason, rpcErr.Error(), errorType, fields)
 }
 
 // GetStats returns the service stats
