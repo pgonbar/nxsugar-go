@@ -7,8 +7,8 @@ package nxsugar
 //
 // Rules: business fields only (counts, statuses, short identifiers) — never
 // payloads (same principle as ParamsInLogs, but app-driven). Reserved framework
-// keys (task_id, rpc.method, rpc.service, user, duration_s, pull_index,
-// type, error.message) should not be used. Thread-safe; safe on zero-value
+// keys (task_id, rpc.method, rpc.status_code, user, duration_s, pull_index,
+// type, exception.message) should not be used. Thread-safe; safe on zero-value
 // tasks (e.g. built by test helpers without initialization).
 //
 // Enrichment belongs to the handler — the task's transaction boundary. Layers

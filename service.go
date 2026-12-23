@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,7 @@ import (
 	"github.com/jaracil/ei"
 	nxcli "github.com/nayarsystems/nxgo"
 	nexus "github.com/nayarsystems/nxgo/nxcore"
+	"github.com/nayarsystems/nxgo/nxotel"
 )
 
 /*
@@ -304,7 +306,7 @@ func (s *Service) addMethod(name string, schema *Schema, f func(*Task) (interfac
 	if schema != nil {
 		err, errM := s.addSchemaToMethod(name, schema)
 		if err != nil {
-			errM["rpc.method"] = name
+			errM["rpc.method"] = fullMethod(s.Path, name)
 			logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventSchemaMethodAddFailed, "method schema could not be registered", err.Error(), errClassInvalidInput, errM)
 			return err
 		}
@@ -337,7 +339,7 @@ func (s *Service) initMethods() {
 
 			_, err := t.SendResultCtx(t.Ctx, sendRes)
 			if err != nil {
-				logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusResultSendFailed, "could not send result to caller", err.Error(), "", ei.M{"type": "send_result", "rpc.service": t.Path, "rpc.method": t.Method})
+				logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusResultSendFailed, "could not send result to caller", err.Error(), "", ei.M{"type": "send_result", "rpc.method": t.fullMethod()})
 				t.SendErrorCtx(t.Ctx, ErrInternal, "could not send result", nil)
 			}
 		},
@@ -361,7 +363,7 @@ func (s *Service) initMethods() {
 				"stats":         *s.stats,
 			})
 			if err != nil {
-				logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusResultSendFailed, "could not send result to caller", err.Error(), "", ei.M{"type": "send_result", "rpc.service": t.Path, "rpc.method": t.Method})
+				logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusResultSendFailed, "could not send result to caller", err.Error(), "", ei.M{"type": "send_result", "rpc.method": t.fullMethod()})
 				t.SendErrorCtx(t.Ctx, ErrInternal, "could not send result", nil)
 			}
 		},
@@ -373,7 +375,7 @@ func (s *Service) initMethods() {
 		f: func(t *Task) {
 			_, err := t.SendResultCtx(t.Ctx, "pong")
 			if err != nil {
-				logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusResultSendFailed, "could not send result to caller", err.Error(), "", ei.M{"type": "send_result", "rpc.service": t.Path, "rpc.method": t.Method})
+				logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusResultSendFailed, "could not send result to caller", err.Error(), "", ei.M{"type": "send_result", "rpc.method": t.fullMethod()})
 				t.SendErrorCtx(t.Ctx, ErrInternal, "could not send result", nil)
 			}
 		},
@@ -396,12 +398,12 @@ func defMethodWrapper(f func(*Task) (interface{}, *JsonRpcErr)) func(*Task) {
 		if err != nil {
 			_, serr := t.SendErrorCtx(t.Ctx, err.Cod, err.Mess, err.Dat)
 			if serr != nil {
-				logEvent(t.Ctx, ErrorLevel, t.Service.Name+"/"+t.Service.Path, EventNexusErrorSendFailed, "could not send error to caller", serr.Error(), "", ei.M{"type": "send_error", "rpc.service": t.Path, "rpc.method": t.Method})
+				logEvent(t.Ctx, ErrorLevel, t.Service.Name+"/"+t.Service.Path, EventNexusErrorSendFailed, "could not send error to caller", serr.Error(), "", ei.M{"type": "send_error", "rpc.method": t.fullMethod()})
 			}
 		} else {
 			_, serr := t.SendResultCtx(t.Ctx, res)
 			if serr != nil {
-				logEvent(t.Ctx, ErrorLevel, t.Service.Name+"/"+t.Service.Path, EventNexusResultSendFailed, "could not send result to caller", serr.Error(), "", ei.M{"type": "send_result", "rpc.service": t.Path, "rpc.method": t.Method})
+				logEvent(t.Ctx, ErrorLevel, t.Service.Name+"/"+t.Service.Path, EventNexusResultSendFailed, "could not send result to caller", serr.Error(), "", ei.M{"type": "send_result", "rpc.method": t.fullMethod()})
 				t.SendErrorCtx(t.Ctx, ErrInternal, "could not send result", nil)
 			}
 		}
@@ -432,16 +434,16 @@ func ReplyToWrapper(f func(*Task) (interface{}, *JsonRpcErr)) func(*Task) (inter
 		t.Tags["@local-repliedTo"] = true
 		_, err := t.Accept()
 		if err != nil {
-			logEvent(t.Ctx, WarnLevel, t.Service.Name+"/"+t.Service.Path, EventNexusReplyAcceptFailed, "could not accept task", err.Error(), "", ei.M{"type": "reply_to_accept", "rpc.method": t.Method})
+			logEvent(t.Ctx, WarnLevel, t.Service.Name+"/"+t.Service.Path, EventNexusReplyAcceptFailed, "could not accept task", err.Error(), "", ei.M{"type": "reply_to_accept", "rpc.method": t.fullMethod()})
 		} else if repTy == "pipe" {
 			if pipe, err := t.GetConn().PipeOpen(repPath); err != nil {
-				logEvent(t.Ctx, WarnLevel, t.Service.Name+"/"+t.Service.Path, EventNexusReplyAcceptFailed, "could not open reply pipe", err.Error(), "", ei.M{"type": "reply_to_accept", "rpc.method": t.Method, "reply.path": repPath})
+				logEvent(t.Ctx, WarnLevel, t.Service.Name+"/"+t.Service.Path, EventNexusReplyAcceptFailed, "could not open reply pipe", err.Error(), "", ei.M{"type": "reply_to_accept", "rpc.method": t.fullMethod(), "reply.path": repPath})
 			} else if _, err = pipe.Write(map[string]interface{}{"result": res, "error": errm, "task": map[string]interface{}{"path": t.Path, "method": t.Method, "params": t.Params, "tags": t.Tags}}); err != nil {
-				logEvent(t.Ctx, WarnLevel, t.Service.Name+"/"+t.Service.Path, EventNexusReplyAcceptFailed, "could not write response to reply pipe", err.Error(), "", ei.M{"type": "reply_to_accept", "rpc.method": t.Method, "reply.path": repPath})
+				logEvent(t.Ctx, WarnLevel, t.Service.Name+"/"+t.Service.Path, EventNexusReplyAcceptFailed, "could not write response to reply pipe", err.Error(), "", ei.M{"type": "reply_to_accept", "rpc.method": t.fullMethod(), "reply.path": repPath})
 			}
 		} else if repTy == "service" {
 			if _, err := t.GetConn().TaskPush(repPath, map[string]interface{}{"result": res, "error": errm, "task": map[string]interface{}{"path": t.Path, "method": t.Method, "params": t.Params, "tags": t.Tags}}, time.Second*30, &nexus.TaskOpts{Detach: true}); err != nil {
-				logEvent(t.Ctx, WarnLevel, t.Service.Name+"/"+t.Service.Path, EventNexusReplyAcceptFailed, "could not push response task to reply path", err.Error(), "", ei.M{"type": "reply_to_accept", "rpc.method": t.Method, "reply.path": repPath})
+				logEvent(t.Ctx, WarnLevel, t.Service.Name+"/"+t.Service.Path, EventNexusReplyAcceptFailed, "could not push response task to reply path", err.Error(), "", ei.M{"type": "reply_to_accept", "rpc.method": t.fullMethod(), "reply.path": repPath})
 			}
 		}
 		return res, errm
@@ -803,221 +805,208 @@ func (s *Service) taskPull(n int) {
 
 		// A task has been pulled
 		atomic.AddUint64(&s.stats.TasksPulled, 1)
-		// Nexus task-table paths are dotted ("a.b."): trim once here so
-		// spans, metrics and log fields all carry the clean service form.
-		task.Path = strings.TrimSuffix(task.Path, ".")
 		wtask := &Task{Task: *task, Service: s}
 
-		// Get method or global handler
-		m := s.handler
+		// Get method or global handler. With a global handler we cannot tell
+		// which methods exist, so telemetry treats them as unknown.
+		m, known := s.handler, false
 		if m == nil {
-			var ok bool
-			m, ok = s.methods[wtask.Method]
-			if !ok { // Method not found
-				_, err = wtask.SendErrorCtx(context.Background(), ErrMethodNotFound, "", nil)
-				if err != nil {
-					logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventNexusErrorSendFailed, "could not send error to caller", err.Error(), "", ei.M{"type": "send_error", "rpc.service": wtask.Path, "rpc.method": wtask.Method})
-				}
-				atomic.AddUint64(&s.stats.TasksMethodNotFound, 1)
-				s.threadsSem.Release()
-				continue
-			}
+			m, known = s.methods[wtask.Method]
 		}
 
-		// Execute the task
+		s.wg.Add(1)
 		go func() {
 			defer s.threadsSem.Release()
-			s.wg.Add(1)
 			defer s.wg.Done()
-			atomic.AddUint64(&s.stats.TasksRunning, 1)
-			defer atomic.AddUint64(&s.stats.TasksRunning, ^uint64(0))
-
-			// OTel: extract the W3C traceparent from params and start a server span.
-			ctx := extractTraceparent(wtask.Params)
-			ctx, span := startServerSpan(ctx, wtask.Method, wtask.Path)
-			wtask.Ctx = ctx
-			start := time.Now()
-
-			// Sanitize params once; reused by all log statements below.
-			var sanitizedParams interface{}
-			if m.paramsInLogs || m.logOnTimeExceeded > 0 || m.enableResponseResultLog || m.enableResponseErrorLog {
-				sanitizedParams = sanitizeAndView(wtask.Params, m.redactParams, m.paramsMaxLen)
-			}
-
-			// Log pull after span is started so trace_id/span_id are available.
-			// Debug: the canonical line for the task is task.serve.
-			if !m.disablePullLog {
-				pullFields := ei.M{"type": "pull", "pull_index": n, "task_id": wtask.Id, "rpc.service": wtask.Path, "rpc.method": wtask.Method, "user": wtask.User}
-				if m.paramsInLogs {
-					pullFields["params"] = sanitizedParams
-				}
-				logEvent(wtask.Ctx, DebugLevel, s.Name+"/"+s.Path, EventTaskPulled, "task pulled", "", "", pullFields)
-			}
-			defer func() {
-				var taskErr error
-				if e := wtask.Tags["@local-response-error"]; e != nil {
-					if re, ok := e.(*JsonRpcErr); ok {
-						taskErr = re
-					}
-				}
-				recordServerRPCCall(ctx, start, wtask.Method, wtask.Path, taskErr)
-				endServerSpan(span, taskErr)
-			}()
-
-			defer func() {
-				if r := recover(); r != nil {
-					var nerr error
-					var ok bool
-					atomic.AddUint64(&s.stats.TasksPanic, 1)
-					nerr, ok = r.(error)
-					if !ok {
-						nerr = fmt.Errorf("pkg: %v", r)
-					}
-					stck := debug.Stack()
-					logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventTaskException, "task panicked", nerr.Error(), errClassInternal, ei.M{"type": "task_exception", "pull_index": n, "task_id": wtask.Id, "rpc.service": wtask.Path, "rpc.method": wtask.Method, "exception.type": fmt.Sprintf("%T", nerr), "exception.message": nerr.Error(), "exception.stacktrace": string(stck)})
-					mess := fmt.Sprintf("%s: %s", nerr.Error(), stck)
-					// Mark the response error so the deferred server-span/metrics
-					// closer sees the failure instead of recording a success.
-					wtask.Tags["@local-response-error"] = NewJsonRpcErr(ErrInternal, mess, nil)
-					_, err = wtask.SendErrorCtx(wtask.Ctx, ErrInternal, mess, nil)
-					if err != nil {
-						logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusErrorSendFailed, "could not send error to caller", err.Error(), "", ei.M{"type": "send_error", "rpc.service": wtask.Path, "rpc.method": wtask.Method})
-					}
-				}
-			}()
-
-			// Pact: return mock
-			metadata := ei.N(wtask.Params).M("@metadata").MapStrZ()
-			if ei.N(metadata).M("pact").BoolZ() {
-				for _, pact := range m.pacts {
-					if pactm, err := ei.N(pact.input).MapStr(); err == nil {
-						pactm["@metadata"] = metadata
-						if reflect.DeepEqual(pactm, wtask.Params) {
-							_, err = wtask.SendResultCtx(wtask.Ctx, pact.output)
-							if err != nil {
-								logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusErrorSendFailed, "could not send error to caller", err.Error(), "", ei.M{"type": "send_error", "rpc.service": wtask.Path, "rpc.method": wtask.Method})
-							}
-							atomic.AddUint64(&s.stats.TasksServed, 1)
-							return
-						}
-					}
-				}
-				_, err = wtask.SendErrorCtx(wtask.Ctx, ErrPactNotDefined, ErrStr[ErrPactNotDefined], nil)
-				if err != nil {
-					logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusErrorSendFailed, "could not send error to caller", err.Error(), "", ei.M{"type": "send_error", "rpc.service": wtask.Path, "rpc.method": wtask.Method})
-				}
-				atomic.AddUint64(&s.stats.TasksServed, 1)
-				return
-			}
-
-			// Validate input schema
-			if m.inSchema != nil {
-				result, err := m.inSchema.validator.Validate(gojsonschema.NewGoLoader(wtask.Params))
-				if err != nil { // Error with schemas
-					_, err = wtask.SendErrorCtx(wtask.Ctx, ErrInvalidParams, fmt.Sprintf("jsonschema validation failed: %s", err.Error()), nil)
-					if err != nil {
-						logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusErrorSendFailed, "could not send error to caller", err.Error(), "", ei.M{"type": "send_error", "rpc.service": wtask.Path, "rpc.method": wtask.Method})
-					}
-					atomic.AddUint64(&s.stats.TasksServed, 1)
-					return
-				} else if !result.Valid() { // Schema validation error
-					out := fmt.Sprintf("jsonschema validation failed: %s", schemaValidationErr(result))
-					_, err = wtask.SendErrorCtx(wtask.Ctx, ErrInvalidParams, out, nil)
-					if err != nil {
-						logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusErrorSendFailed, "could not send error to caller", err.Error(), "", ei.M{"type": "send_error", "rpc.service": wtask.Path, "rpc.method": wtask.Method})
-					}
-					atomic.AddUint64(&s.stats.TasksServed, 1)
-					return
-				}
-			}
-
-			// Execute the task
-			started := time.Now()
-			if ei.N(wtask.Params).M("@metadata").M("testing").BoolZ() {
-				if m.testf == nil {
-					_, err = wtask.SendErrorCtx(wtask.Ctx, ErrTestingMethodNotProvided, ErrStr[ErrTestingMethodNotProvided], nil)
-					if err != nil {
-						logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusErrorSendFailed, "could not send error to caller", err.Error(), "", ei.M{"type": "send_error", "rpc.service": wtask.Path, "rpc.method": wtask.Method})
-					}
-					atomic.AddUint64(&s.stats.TasksServed, 1)
-					return
-				} else {
-					m.testf(wtask)
-				}
-			} else {
-				m.f(wtask)
-			}
-
-			took := time.Since(started)
-			if m.logOnTimeExceeded > 0 && took > m.logOnTimeExceeded {
-				timeFields := ei.M{"type": "task_time_exceeded", "rpc.method": wtask.Method, "user": wtask.User, "duration_s": took.Seconds(), "threshold_s": m.logOnTimeExceeded.Seconds()}
-				if m.paramsInLogs {
-					timeFields["params"] = sanitizedParams
-				}
-				for k, v := range wtask.mergedLogFields() {
-					timeFields[k] = v
-				}
-				logEvent(wtask.Ctx, WarnLevel, s.Name+"/"+s.Path, EventTaskTimeExceeded, "task serving exceeded time limit", "", "", timeFields)
-			}
-
-			// Canonical task line: one completion record per task (Tipo A:
-			// event.name is outcome-blind, level carries the outcome).
-			completedFields := ei.M{"type": "task_completed", "pull_index": n, "task_id": wtask.Id, "rpc.service": wtask.Path, "rpc.method": wtask.Method, "user": wtask.User, "duration_s": took.Seconds()}
-			if m.paramsInLogs {
-				completedFields["params"] = sanitizedParams
-			}
-			if m.enableResponseResultLog && wtask.Tags["@local-response-result"] != nil {
-				completedFields["result"] = sanitizeAndView(wtask.Tags["@local-response-result"], m.redactParams, m.paramsMaxLen)
-			}
-			// Business fields accumulated by the handler via Task.LogFields.
-			// A handler-provided error.type refines the class derived from the
-			// JSON-RPC code.
-			class := ""
-			merged := wtask.mergedLogFields()
-			if merged != nil {
-				if c, ok := merged["error.type"]; ok {
-					class = fmt.Sprint(c)
-					delete(merged, "error.type")
-				}
-				for k, v := range merged {
-					completedFields[k] = v
-				}
-			}
-			if wtask.Tags["@local-response-error"] != nil {
-				if class == "" {
-					if re, ok := wtask.Tags["@local-response-error"].(*JsonRpcErr); ok {
-						class = errClassFromCode(re.Cod)
-					}
-				}
-				errVal := sanitizeAndView(wtask.Tags["@local-response-error"], m.redactParams, m.paramsMaxLen)
-				logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventTaskServe, "task serving failed", fmt.Sprintf("%v", errVal), class, completedFields)
-			} else {
-				logEvent(wtask.Ctx, InfoLevel, s.Name+"/"+s.Path, EventTaskServe, "task served", "", "", completedFields)
-			}
-
-			// Validate result schema
-			if m.resSchema != nil && wtask.Tags["@local-response-result"] != nil {
-				result, err := m.resSchema.validator.Validate(gojsonschema.NewGoLoader(wtask.Tags["@local-response-result"]))
-				if err != nil {
-					logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventTaskOutputSchemaInvalid, "result schema validation failed", err.Error(), errClassInvalidInput, ei.M{"type": "output_schema_error", "rpc.method": wtask.Method})
-				} else if !result.Valid() {
-					logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventTaskOutputSchemaInvalid, "result schema validation failed", schemaValidationErr(result), errClassInvalidInput, ei.M{"type": "output_schema_error", "rpc.method": wtask.Method})
-				}
-			}
-
-			// Validate error schema
-			if m.errSchema != nil && wtask.Tags["@local-response-error"] != nil {
-				result, err := m.errSchema.validator.Validate(gojsonschema.NewGoLoader(wtask.Tags["@local-response-error"]))
-				if err != nil {
-					logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventTaskOutputSchemaInvalid, "error schema validation failed", err.Error(), errClassInvalidInput, ei.M{"type": "output_schema_error", "rpc.method": wtask.Method})
-				} else if !result.Valid() {
-					logEvent(wtask.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventTaskOutputSchemaInvalid, "error schema validation failed", schemaValidationErr(result), errClassInvalidInput, ei.M{"type": "output_schema_error", "rpc.method": wtask.Method})
-				}
-			}
-
-			atomic.AddUint64(&s.stats.TasksServed, 1)
+			s.serveTask(n, wtask, m, known)
 		}()
 	}
+}
+
+// serveTask runs a pulled task. Whatever happens to it, it leaves one span, one
+// measure and one task.serve line that agree. m is nil when the method does not
+// exist; known tells whether t.Method is one of the declared methods.
+func (s *Service) serveTask(n int, t *Task, m *method, known bool) {
+	atomic.AddUint64(&s.stats.TasksRunning, 1)
+	defer atomic.AddUint64(&s.stats.TasksRunning, ^uint64(0))
+
+	if t.Tags == nil {
+		t.Tags = map[string]interface{}{}
+	}
+	start := rpcOtel.Start
+	if !known {
+		start = rpcOtel.StartUnknown
+	}
+	ctx, call := start(extractTraceparent(t.Params), t.fullMethod())
+	t.Ctx = ctx
+
+	// Sanitize params once; reused by all log statements below.
+	var params interface{}
+	if m != nil && (m.paramsInLogs || m.enableResponseResultLog) {
+		params = sanitizeAndView(t.Params, m.redactParams, m.paramsMaxLen)
+	}
+
+	defer func() { s.finishTask(n, t, m, call, params) }()
+	defer func() {
+		if r := recover(); r != nil {
+			s.taskPanicked(n, t, r)
+		}
+	}()
+
+	if m == nil {
+		atomic.AddUint64(&s.stats.TasksMethodNotFound, 1)
+		s.rejectTask(t, ErrMethodNotFound, "")
+		return
+	}
+
+	// Debug: the canonical line for the task is task.serve.
+	if !m.disablePullLog {
+		fields := ei.M{"type": "pull", "pull_index": n, "task_id": t.Id, "rpc.method": t.fullMethod(), "user": t.User}
+		if m.paramsInLogs {
+			fields["params"] = params
+		}
+		logEvent(t.Ctx, DebugLevel, s.Name+"/"+s.Path, EventTaskPulled, "task pulled", "", "", fields)
+	}
+
+	s.runTask(t, m, params)
+	atomic.AddUint64(&s.stats.TasksServed, 1)
+}
+
+// runTask answers t: with a pact, with an error if its input is not valid, or
+// by calling its handler.
+func (s *Service) runTask(t *Task, m *method, params interface{}) {
+	// Pact: return mock
+	metadata := ei.N(t.Params).M("@metadata").MapStrZ()
+	if ei.N(metadata).M("pact").BoolZ() {
+		for _, pact := range m.pacts {
+			if pactm, err := ei.N(pact.input).MapStr(); err == nil {
+				pactm["@metadata"] = metadata
+				if reflect.DeepEqual(pactm, t.Params) {
+					if _, err = t.SendResultCtx(t.Ctx, pact.output); err != nil {
+						logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusResultSendFailed, "could not send result to caller", err.Error(), nxotel.ErrorType(err), ei.M{"type": "send_result", "rpc.method": t.fullMethod()})
+					}
+					return
+				}
+			}
+		}
+		s.rejectTask(t, ErrPactNotDefined, ErrStr[ErrPactNotDefined])
+		return
+	}
+
+	// Validate input schema
+	if m.inSchema != nil {
+		result, err := m.inSchema.validator.Validate(gojsonschema.NewGoLoader(t.Params))
+		if err != nil { // Error with schemas
+			s.rejectTask(t, ErrInvalidParams, fmt.Sprintf("jsonschema validation failed: %s", err.Error()))
+			return
+		}
+		if !result.Valid() { // Schema validation error
+			s.rejectTask(t, ErrInvalidParams, fmt.Sprintf("jsonschema validation failed: %s", schemaValidationErr(result)))
+			return
+		}
+	}
+
+	// Execute the task
+	f := m.f
+	if ei.N(t.Params).M("@metadata").M("testing").BoolZ() {
+		if m.testf == nil {
+			s.rejectTask(t, ErrTestingMethodNotProvided, ErrStr[ErrTestingMethodNotProvided])
+			return
+		}
+		f = m.testf
+	}
+	started := time.Now()
+	f(t)
+	took := time.Since(started)
+
+	if m.logOnTimeExceeded > 0 && took > m.logOnTimeExceeded {
+		fields := ei.M{"type": "task_time_exceeded", "rpc.method": t.fullMethod(), "user": t.User, "duration_s": took.Seconds(), "threshold_s": m.logOnTimeExceeded.Seconds()}
+		if m.paramsInLogs {
+			fields["params"] = params
+		}
+		for k, v := range t.mergedLogFields() {
+			fields[k] = v
+		}
+		logEvent(t.Ctx, WarnLevel, s.Name+"/"+s.Path, EventTaskTimeExceeded, "task serving exceeded time limit", "", "", fields)
+	}
+
+	s.validateOutput(t, m.resSchema, "@local-response-result", "result schema validation failed")
+	s.validateOutput(t, m.errSchema, "@local-response-error", "error schema validation failed")
+}
+
+// validateOutput logs when the response kept in tag does not match its schema.
+// The response has already been sent.
+func (s *Service) validateOutput(t *Task, schema *methodSchema, tag, msg string) {
+	if schema == nil || t.Tags[tag] == nil {
+		return
+	}
+	problem := ""
+	if result, err := schema.validator.Validate(gojsonschema.NewGoLoader(t.Tags[tag])); err != nil {
+		problem = err.Error()
+	} else if !result.Valid() {
+		problem = schemaValidationErr(result)
+	}
+	if problem != "" {
+		logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventTaskOutputSchemaInvalid, msg, problem, errClassInvalidInput, ei.M{"type": "output_schema_error", "rpc.method": t.fullMethod()})
+	}
+}
+
+// rejectTask answers t with an error without running its handler.
+func (s *Service) rejectTask(t *Task, code int, message string) {
+	shown := message
+	if shown == "" {
+		shown = ErrStr[code]
+	}
+	t.Tags["@local-response-error"] = &JsonRpcErr{Cod: code, Mess: shown}
+	if _, err := t.SendErrorCtx(t.Ctx, code, message, nil); err != nil {
+		logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusErrorSendFailed, "could not send error to caller", err.Error(), nxotel.ErrorType(err), ei.M{"type": "send_error", "rpc.method": t.fullMethod()})
+	}
+}
+
+// taskPanicked logs a panic of the handler and answers the caller. The stack
+// stays in the log: the caller has no use for it and must not see our code.
+func (s *Service) taskPanicked(n int, t *Task, r interface{}) {
+	atomic.AddUint64(&s.stats.TasksPanic, 1)
+	err, ok := r.(error)
+	if !ok {
+		err = fmt.Errorf("pkg: %v", r)
+	}
+	logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventTaskException, "task panicked", err.Error(), errClassInternal, ei.M{"type": "task_exception", "pull_index": n, "task_id": t.Id, "rpc.method": t.fullMethod(), "exception.type": fmt.Sprintf("%T", r), "exception.stacktrace": string(debug.Stack())})
+	s.rejectTask(t, ErrInternal, err.Error())
+}
+
+// finishTask closes the telemetry of t and writes its canonical line: one
+// task.serve per task, INFO when it was served and ERROR when it failed.
+func (s *Service) finishTask(n int, t *Task, m *method, call *nxotel.Call, params interface{}) {
+	fields := ei.M{"type": "task_completed", "pull_index": n, "task_id": t.Id, "rpc.method": t.fullMethod(), "user": t.User}
+	if m != nil && m.paramsInLogs {
+		fields["params"] = params
+	}
+	if m != nil && m.enableResponseResultLog && t.Tags["@local-response-result"] != nil {
+		fields["result"] = sanitizeAndView(t.Tags["@local-response-result"], m.redactParams, m.paramsMaxLen)
+	}
+	// Business fields accumulated by the handler via Task.LogFields. Its
+	// error.type refines the class derived from the JSON-RPC code.
+	merged := t.mergedLogFields()
+	class, refined := merged["error.type"]
+	delete(merged, "error.type")
+	for k, v := range merged {
+		fields[k] = v
+	}
+
+	rpcErr, _ := t.Tags["@local-response-error"].(*JsonRpcErr)
+	if rpcErr == nil {
+		fields["duration_s"] = call.End(nil).Seconds()
+		logEvent(t.Ctx, InfoLevel, s.Name+"/"+s.Path, EventTaskServe, "task served", "", "", fields)
+		return
+	}
+	errorType := nxotel.ErrorType(rpcErr)
+	if refined {
+		errorType = fmt.Sprint(class)
+	}
+	fields["duration_s"] = call.EndWithType(rpcErr, errorType).Seconds()
+	fields["rpc.status_code"] = strconv.Itoa(rpcErr.Cod)
+	logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventTaskServe, "task serving failed", rpcErr.Error(), errorType, fields)
 }
 
 // GetStats returns the service stats

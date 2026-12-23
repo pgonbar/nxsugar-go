@@ -1,10 +1,10 @@
 package nxsugar
 
-// Framework log-event vocabulary and emission helper (nayarconv wire format).
+// Framework log-event vocabulary and emission helper.
 //
 // Every line the framework emits on its own behalf carries event.name from
 // this table plus a static message; failures carry the flat error group
-// (error.type + error.message) and error=true at ERROR level. The two-nature
+// (error.type + exception.message). The two-nature
 // model applies: task.serve is a work unit (Tipo A — outcome-blind name, the
 // outcome travels in level + error.type); everything else is a point-in-time
 // fact (Tipo B — one name per fact, _failed marks failure facts).
@@ -14,9 +14,8 @@ package nxsugar
 // window. A future release removes `type` once dashboards and consumers have
 // moved to event.name.
 //
-// The names are wire literals: this package deliberately does not depend on
-// observability-go/nayarconv. Promote constants there when a second consumer
-// needs them; the wire values never change on promotion.
+// The names are literals: this package deliberately does not depend on
+// observability-go.
 //
 // The legacy public API (Log/LogWithFields/LogWithFieldsCtx) is kept
 // unchanged for host applications: it predates event.name and remains the
@@ -67,7 +66,8 @@ const (
 	EventSchemaMethodAddFailed  = "schema.method_add_failed"
 )
 
-// Error classes (nayarconv universal words) used on framework lines.
+// Error classes (error.type) used on framework lines: the same nine words as
+// observability-go/logging and nxgo/nxotel.
 const (
 	errClassInvalidInput = "invalid_input"
 	errClassConnection   = "connection"
@@ -77,40 +77,14 @@ const (
 	errClassTimeout      = "timeout"
 )
 
-// errClassFromCode maps a JSON-RPC error code to an error.type word, used by
-// the canonical task.serve line when the handler did not attach a finer
-// classification via Task.LogFields.
-func errClassFromCode(cod int) string {
-	switch cod {
-	case ErrInvalidParams, ErrInvalidRequest, ErrParse:
-		return errClassInvalidInput
-	case ErrMethodNotFound, ErrInvalidTask, ErrInvalidPipe:
-		return "not_found"
-	case ErrInvalidUser, ErrPermissionDenied:
-		return errClassUnauthorized
-	case ErrTimeout:
-		return errClassTimeout
-	case ErrCancel:
-		return "cancelled"
-	case ErrTtlExpired:
-		return "expired"
-	case ErrUserExists:
-		return errClassConflict
-	case ErrConnClosed:
-		return errClassConnection
-	default:
-		return errClassInternal
-	}
-}
-
-// logEvent emits a framework event in the nayarconv wire format:
+// logEvent emits a framework event:
 //
 //   - event.name and path identify the line (path is the framework's routing
 //     identity; host-app lines carry service.name from the injected logger);
 //   - msg is static per emission site;
 //   - a non-empty errMsg renders the flat error group: error.type (the given
 //     class, falling back to "internal" at ERROR level when unset, no class
-//     below ERROR) + error.message, plus error=true at ERROR level.
+//     below ERROR) + exception.message.
 //
 // fields are emitted sorted, like LogWithFieldsCtx.
 func logEvent(ctx context.Context, level, path, event, msg, errMsg, class string, fields map[string]interface{}) {
@@ -140,10 +114,7 @@ func logEvent(ctx context.Context, level, path, event, msg, errMsg, class string
 		if class != "" {
 			attrs = append(attrs, slog.String("error.type", class))
 		}
-		attrs = append(attrs, slog.String("error.message", errMsg))
-		if lvl >= slog.LevelError {
-			attrs = append(attrs, slog.Bool("error", true))
-		}
+		attrs = append(attrs, slog.String("exception.message", errMsg))
 	}
 	getLogger().LogAttrs(ctx, lvl, msg, attrs...)
 }
