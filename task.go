@@ -109,3 +109,27 @@ func (nc *NexusConn) TaskPush(method string, params interface{}, timeout time.Du
 	}
 	return nc.TaskPushCtx(ctx, method, params, timeout, opts...)
 }
+
+// Log is [Service.Log] for the code of a task: the line is linked to the trace
+// of the task and says which task wrote it. Prefer it inside handlers.
+func (t *Task) Log(level string, message string, args ...interface{}) {
+	t.LogWithFields(level, nil, message, args...)
+}
+
+// LogWithFields is [Task.Log] with some custom fields. To add fields to the
+// final line of the task, use [Task.LogFields].
+func (t *Task) LogWithFields(level string, fields map[string]interface{}, message string, args ...interface{}) {
+	all := map[string]interface{}{"task_id": t.Id, "rpc.method": t.fullMethod()}
+	for k, v := range fields {
+		all[k] = v
+	}
+	ctx := t.Ctx
+	if ctx == nil { // a task built by a test
+		ctx = context.Background()
+	}
+	if t.Service == nil {
+		LogWithFieldsCtx(ctx, level, t.Path, all, message, args...)
+		return
+	}
+	t.Service.LogWithFieldsCtx(ctx, level, all, message, args...)
+}

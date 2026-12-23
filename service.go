@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"os"
-	"os/signal"
 	"reflect"
 	"runtime"
 	"runtime/debug"
@@ -339,7 +337,7 @@ func (s *Service) initMethods() {
 
 			_, err := t.SendResultCtx(t.Ctx, sendRes)
 			if err != nil {
-				logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusResultSendFailed, "could not send result to caller", err.Error(), "", ei.M{"type": "send_result", "rpc.method": t.fullMethod()})
+				logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusResultSendFailed, "could not send result to caller", err.Error(), nxotel.ErrorType(err), ei.M{"type": "send_result", "rpc.method": t.fullMethod()})
 				t.SendErrorCtx(t.Ctx, ErrInternal, "could not send result", nil)
 			}
 		},
@@ -363,7 +361,7 @@ func (s *Service) initMethods() {
 				"stats":         *s.stats,
 			})
 			if err != nil {
-				logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusResultSendFailed, "could not send result to caller", err.Error(), "", ei.M{"type": "send_result", "rpc.method": t.fullMethod()})
+				logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusResultSendFailed, "could not send result to caller", err.Error(), nxotel.ErrorType(err), ei.M{"type": "send_result", "rpc.method": t.fullMethod()})
 				t.SendErrorCtx(t.Ctx, ErrInternal, "could not send result", nil)
 			}
 		},
@@ -375,7 +373,7 @@ func (s *Service) initMethods() {
 		f: func(t *Task) {
 			_, err := t.SendResultCtx(t.Ctx, "pong")
 			if err != nil {
-				logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusResultSendFailed, "could not send result to caller", err.Error(), "", ei.M{"type": "send_result", "rpc.method": t.fullMethod()})
+				logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventNexusResultSendFailed, "could not send result to caller", err.Error(), nxotel.ErrorType(err), ei.M{"type": "send_result", "rpc.method": t.fullMethod()})
 				t.SendErrorCtx(t.Ctx, ErrInternal, "could not send result", nil)
 			}
 		},
@@ -398,12 +396,12 @@ func defMethodWrapper(f func(*Task) (interface{}, *JsonRpcErr)) func(*Task) {
 		if err != nil {
 			_, serr := t.SendErrorCtx(t.Ctx, err.Cod, err.Mess, err.Dat)
 			if serr != nil {
-				logEvent(t.Ctx, ErrorLevel, t.Service.Name+"/"+t.Service.Path, EventNexusErrorSendFailed, "could not send error to caller", serr.Error(), "", ei.M{"type": "send_error", "rpc.method": t.fullMethod()})
+				logEvent(t.Ctx, ErrorLevel, t.Service.Name+"/"+t.Service.Path, EventNexusErrorSendFailed, "could not send error to caller", serr.Error(), nxotel.ErrorType(serr), ei.M{"type": "send_error", "rpc.method": t.fullMethod()})
 			}
 		} else {
 			_, serr := t.SendResultCtx(t.Ctx, res)
 			if serr != nil {
-				logEvent(t.Ctx, ErrorLevel, t.Service.Name+"/"+t.Service.Path, EventNexusResultSendFailed, "could not send result to caller", serr.Error(), "", ei.M{"type": "send_result", "rpc.method": t.fullMethod()})
+				logEvent(t.Ctx, ErrorLevel, t.Service.Name+"/"+t.Service.Path, EventNexusResultSendFailed, "could not send result to caller", serr.Error(), nxotel.ErrorType(serr), ei.M{"type": "send_result", "rpc.method": t.fullMethod()})
 				t.SendErrorCtx(t.Ctx, ErrInternal, "could not send result", nil)
 			}
 		}
@@ -434,16 +432,16 @@ func ReplyToWrapper(f func(*Task) (interface{}, *JsonRpcErr)) func(*Task) (inter
 		t.Tags["@local-repliedTo"] = true
 		_, err := t.Accept()
 		if err != nil {
-			logEvent(t.Ctx, WarnLevel, t.Service.Name+"/"+t.Service.Path, EventNexusReplyAcceptFailed, "could not accept task", err.Error(), "", ei.M{"type": "reply_to_accept", "rpc.method": t.fullMethod()})
+			logEvent(t.Ctx, WarnLevel, t.Service.Name+"/"+t.Service.Path, EventNexusReplyAcceptFailed, "could not accept task", err.Error(), nxotel.ErrorType(err), ei.M{"type": "reply_to_accept", "rpc.method": t.fullMethod()})
 		} else if repTy == "pipe" {
 			if pipe, err := t.GetConn().PipeOpen(repPath); err != nil {
-				logEvent(t.Ctx, WarnLevel, t.Service.Name+"/"+t.Service.Path, EventNexusReplyAcceptFailed, "could not open reply pipe", err.Error(), "", ei.M{"type": "reply_to_accept", "rpc.method": t.fullMethod(), "reply.path": repPath})
+				logEvent(t.Ctx, WarnLevel, t.Service.Name+"/"+t.Service.Path, EventNexusReplyAcceptFailed, "could not open reply pipe", err.Error(), nxotel.ErrorType(err), ei.M{"type": "reply_to_accept", "rpc.method": t.fullMethod(), "reply.path": repPath})
 			} else if _, err = pipe.Write(map[string]interface{}{"result": res, "error": errm, "task": map[string]interface{}{"path": t.Path, "method": t.Method, "params": t.Params, "tags": t.Tags}}); err != nil {
-				logEvent(t.Ctx, WarnLevel, t.Service.Name+"/"+t.Service.Path, EventNexusReplyAcceptFailed, "could not write response to reply pipe", err.Error(), "", ei.M{"type": "reply_to_accept", "rpc.method": t.fullMethod(), "reply.path": repPath})
+				logEvent(t.Ctx, WarnLevel, t.Service.Name+"/"+t.Service.Path, EventNexusReplyAcceptFailed, "could not write response to reply pipe", err.Error(), nxotel.ErrorType(err), ei.M{"type": "reply_to_accept", "rpc.method": t.fullMethod(), "reply.path": repPath})
 			}
 		} else if repTy == "service" {
 			if _, err := t.GetConn().TaskPush(repPath, map[string]interface{}{"result": res, "error": errm, "task": map[string]interface{}{"path": t.Path, "method": t.Method, "params": t.Params, "tags": t.Tags}}, time.Second*30, &nexus.TaskOpts{Detach: true}); err != nil {
-				logEvent(t.Ctx, WarnLevel, t.Service.Name+"/"+t.Service.Path, EventNexusReplyAcceptFailed, "could not push response task to reply path", err.Error(), "", ei.M{"type": "reply_to_accept", "rpc.method": t.fullMethod(), "reply.path": repPath})
+				logEvent(t.Ctx, WarnLevel, t.Service.Name+"/"+t.Service.Path, EventNexusReplyAcceptFailed, "could not push response task to reply path", err.Error(), nxotel.ErrorType(err), ei.M{"type": "reply_to_accept", "rpc.method": t.fullMethod(), "reply.path": repPath})
 			}
 		}
 		return res, errm
@@ -526,10 +524,9 @@ func (s *Service) SetPullTimeout(t time.Duration) {
 func (s *Service) SetLogLevel(t string) {
 	t = strings.ToLower(t)
 	SetLogLevel(t)
-	if GetLogLevel() == t {
-		s.LogLevel = t
-		s.debugEnabled = t == "debug"
-	}
+	// The effective one: a logger set with SetLogger keeps its own level.
+	s.LogLevel = GetLogLevel()
+	s.debugEnabled = s.LogLevel == DebugLevel
 }
 
 // SetStatsPeriod changes the period for the stats to be printed
@@ -595,14 +592,20 @@ func (s *Service) setState(state NexusConnState) {
 /*
 Serve connects and authenticates with nexus, starts all the pulls and starts serving.
 It returns any error with the service or the first error from one of its pulls.
-A SIGINT will cause the service to start a graceful stop, if another SIGINT is received then a hard stop will be done.
+A SIGINT or SIGTERM starts a graceful stop: no more tasks are accepted and the running ones have GracefulExit to finish. A second signal stops at once.
 */
 func (s *Service) Serve() error {
 	parseFlags()
 	var err error
 
 	defer s.setState(StateStopped)
-	defer s.setConn(nil)
+	// With a shared connection the Server decides when to close it: other
+	// services may still be finishing their tasks with it.
+	shared := s.sharedConn
+	if !shared {
+		s.resetStop()
+		defer s.setConn(nil)
+	}
 	s.setState(StateInitializing)
 
 	// Set log level
@@ -652,11 +655,6 @@ func (s *Service) Serve() error {
 		s.Version = "0.0.0"
 	}
 
-	// Allow to stop
-	s.stopServeCh = make(chan (bool), 1)
-	s.stopping = false
-	s.stopLock = &sync.Mutex{}
-
 	if !s.sharedConn {
 		s.setState(StateConnecting)
 		// Dial
@@ -693,46 +691,43 @@ func (s *Service) Serve() error {
 
 	// Serve
 	s.stats = &Stats{}
-	s.wg = &sync.WaitGroup{}
 	if s.threadsSem == nil {
 		s.threadsSem = newSemaphore(s.MaxThreads)
 	}
+	nc := s.nc
 	for i := 1; i < s.Pulls+1; i++ {
-		go s.taskPull(i)
+		go s.taskPull(i, nc)
 	}
 
 	// Wait for signals
-	if !s.sharedConn {
-		go func() {
-			signalChan := make(chan os.Signal, 1)
-			signal.Notify(signalChan, os.Interrupt)
-			<-signalChan
-			logEvent(context.Background(), DebugLevel, s.Name+"/"+s.Path, EventNexusGracefulRequested, "graceful stop requested by signal", "", "", ei.M{"type": "graceful_requested"})
-			s.GracefulStop()
-			<-signalChan
-			logEvent(context.Background(), DebugLevel, s.Name+"/"+s.Path, EventNexusStopRequested, "hard stop requested by signal", "", "", ei.M{"type": "stop_requested"})
-			s.Stop()
-		}()
+	if !shared {
+		defer stopOnSignals(s.Name+"/"+s.Path, s.GracefulStop, s.Stop)()
 	}
 
 	// Wait until the nexus connection ends
 	gracefulTimeout := &time.Timer{}
 	wgDoneCh := make(chan (bool), 1)
-	var statsTicker *time.Ticker
+	var stats <-chan time.Time // nil, so never ready, without a period
 	if s.StatsPeriod > 0 {
-		statsTicker = time.NewTicker(s.StatsPeriod)
+		ticker := time.NewTicker(s.StatsPeriod)
+		defer ticker.Stop()
+		stats = ticker.C
 	}
 	var graceful bool
 	for {
 		select {
-		case <-statsTicker.C:
+		case <-stats:
 			if s.debugEnabled {
 				logEvent(context.Background(), DebugLevel, s.Name+"/"+s.Path, EventNexusServingStats, "serving stats", "", "", s.logStatsMap())
 			}
 		case graceful = <-s.stopServeCh: // Someone called Stop() or GracefulStop()
 			if !graceful {
 				s.setStopping()
-				s.nc.Close()
+				if shared {
+					logEvent(context.Background(), DebugLevel, s.Name+"/"+s.Path, EventNexusStopCompleted, "stop completed", "", "", ei.M{"type": "stop"})
+					return nil
+				}
+				nc.Close()
 				gracefulTimeout = time.NewTimer(time.Second)
 				continue
 			}
@@ -745,18 +740,24 @@ func (s *Service) Serve() error {
 				}()
 			}
 		case <-wgDoneCh: // All workers finished
-			s.nc.Close()
+			if shared {
+				logEvent(context.Background(), DebugLevel, s.Name+"/"+s.Path, EventNexusGracefulCompleted, "graceful stop completed", "", "", ei.M{"type": "graceful"})
+				return nil
+			}
+			nc.Close()
 			continue
 		case <-gracefulTimeout.C: // Graceful timeout
 			if !graceful {
 				logEvent(context.Background(), DebugLevel, s.Name+"/"+s.Path, EventNexusStopCompleted, "stop completed", "", "", ei.M{"type": "stop"})
 				return nil
 			}
-			s.nc.Close()
+			if !shared {
+				nc.Close()
+			}
 			err = fmt.Errorf("graceful: timeout after %s", s.GracefulExit.String())
 			logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventNexusGracefulTimeout, "graceful stop timed out", err.Error(), errClassTimeout, ei.M{"type": "graceful_timeout", "graceful_exit_s": s.GracefulExit.Seconds()})
 			return err
-		case <-s.nc.GetContext().Done(): // Nexus connection ended
+		case <-nc.GetContext().Done(): // Nexus connection ended
 			// This case can only fire when the connection context is done,
 			// so GetContext().Err() is always non-nil here.
 			if s.isStopping() {
@@ -767,14 +768,14 @@ func (s *Service) Serve() error {
 				}
 				return nil
 			}
-			err = fmt.Errorf("stop: nexus connection ended: %s", s.nc.GetContext().Err().Error())
+			err = fmt.Errorf("stop: nexus connection ended: %s", nc.GetContext().Err().Error())
 			logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventNexusConnectionEnded, "nexus connection ended", err.Error(), errClassConnection, ei.M{"type": "connection_ended"})
 			return err
 		}
 	}
 }
 
-func (s *Service) taskPull(n int) {
+func (s *Service) taskPull(n int, nc *nexus.NexusConn) {
 	for {
 		// Exit if stopping serve
 		if s.isStopping() {
@@ -788,7 +789,7 @@ func (s *Service) taskPull(n int) {
 
 		// Make a task pull
 		atomic.AddUint64(&s.stats.TaskPullsDone, 1)
-		task, err := s.nc.TaskPull(s.Path, s.PullTimeout)
+		task, err := nc.TaskPull(s.Path, s.PullTimeout)
 		if err != nil {
 			if IsNexusErrCode(err, ErrTimeout) { // A timeout ocurred: pull again
 				atomic.AddUint64(&s.stats.TaskPullTimeouts, 1)
@@ -796,8 +797,18 @@ func (s *Service) taskPull(n int) {
 				continue
 			}
 			if !s.isStopping() && !IsNexusErrCode(err, ErrConnClosed) { // An error ocurred (bypass if cancelled because service stop)
-				logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventNexusPullFailed, "task pull failed", err.Error(), "", ei.M{"type": "pull_error", "pull_index": n})
-				s.nc.Close()
+				logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventNexusPullFailed, "task pull failed", err.Error(), nxotel.ErrorType(err), ei.M{"type": "pull_error", "pull_index": n})
+				nc.Close()
+			}
+			s.threadsSem.Release()
+			return
+		}
+
+		// The pull was already waiting when the stop began: give the task back
+		// to the queue for another instance.
+		if !s.beginTask() {
+			if _, err := task.Reject(); err != nil && !IsNexusErrCode(err, ErrConnClosed) {
+				logEvent(context.Background(), WarnLevel, s.Name+"/"+s.Path, EventNexusErrorSendFailed, "could not return task to the queue", err.Error(), nxotel.ErrorType(err), ei.M{"type": "send_error", "rpc.method": fullMethod(task.Path, task.Method)})
 			}
 			s.threadsSem.Release()
 			return
@@ -814,7 +825,6 @@ func (s *Service) taskPull(n int) {
 			m, known = s.methods[wtask.Method]
 		}
 
-		s.wg.Add(1)
 		go func() {
 			defer s.threadsSem.Release()
 			defer s.wg.Done()
@@ -1093,16 +1103,4 @@ func (s *Service) logStatsMap() map[string]interface{} {
 		"tasks_served":           nst.TasksServed,
 		"tasks_running":          nst.TasksRunning,
 	}
-}
-
-func (s *Service) isStopping() bool {
-	s.stopLock.Lock()
-	defer s.stopLock.Unlock()
-	return s.stopping
-}
-
-func (s *Service) setStopping() {
-	s.stopLock.Lock()
-	defer s.stopLock.Unlock()
-	s.stopping = true
 }

@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"io/ioutil"
 	"net/url"
-	"os"
-	"os/signal"
 	"sync"
 	"time"
 
@@ -227,12 +225,11 @@ func (s *Server) setState(state NexusConnState) {
 /*
 Serve connects and authenticates with nexus, starts all the services and waits them to end.
 It returns any error with the server or the first error from one of the services that caused the nexus connection to stop.
-A SIGINT will cause the server to start a graceful stop, if another SIGINT is received then a hard stop will be done.
+A SIGINT or SIGTERM starts a graceful stop: no more tasks are accepted and the running ones have GracefulExit to finish. A second signal stops at once.
 */
 func (s *Server) Serve() error {
 	parseFlags()
 	defer s.setState(StateStopped)
-	defer func() { s.nc = nil }()
 	s.setState(StateInitializing)
 
 	// Parse url
@@ -282,28 +279,27 @@ func (s *Server) Serve() error {
 	for _, svc := range s.services {
 		svc.SetLogLevel(s.LogLevel)
 		svc.setConn(s.nc)
+		svc.resetStop()
 	}
 	s.connLock.Unlock()
-
-	// Wait for signal
-	go func() {
-		signalChan := make(chan os.Signal, 1)
-		signal.Notify(signalChan, os.Interrupt)
-		<-signalChan
-		logEvent(context.Background(), DebugLevel, s.logPath, EventNexusGracefulRequested, "graceful stop requested by signal", "", "", ei.M{"type": "graceful_requested"})
+	// Closed only when every service has ended, so that none cuts the tasks
+	// of the others.
+	defer func() {
+		s.connLock.Lock()
+		s.nc.Close()
+		s.nc = nil
+		s.connLock.Unlock()
 		for _, svc := range s.services {
-			svc.GracefulStop()
-		}
-		<-signalChan
-		logEvent(context.Background(), DebugLevel, s.logPath, EventNexusStopRequested, "hard stop requested by signal", "", "", ei.M{"type": "stop_requested"})
-		for _, svc := range s.services {
-			svc.Stop()
+			svc.setConn(nil)
 		}
 	}()
 
+	// Wait for signals
+	defer stopOnSignals(s.logPath, s.GracefulStop, s.Stop)()
+
 	// Serve
 	s.wg = &sync.WaitGroup{}
-	errCh := make(chan error, 0)
+	errCh := make(chan error, 1) // keeps the first one
 	for _, svc := range s.services {
 		s.wg.Add(1)
 		go func(serv *Service) {

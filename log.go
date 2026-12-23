@@ -93,17 +93,19 @@ func SetLogLevel(level string) {
 func GetLogLevel() string {
 	loggerMu.RLock()
 	defer loggerMu.RUnlock()
+	// From the lowest: a logger enabled for a level is so for all above it.
+	ctx := context.Background()
 	switch {
-	case logger.Enabled(context.Background(), slog.LevelError+1):
-		return PanicLevel
-	case logger.Enabled(context.Background(), slog.LevelError):
-		return ErrorLevel
-	case logger.Enabled(context.Background(), slog.LevelWarn):
-		return WarnLevel
-	case logger.Enabled(context.Background(), slog.LevelInfo):
-		return InfoLevel
-	default:
+	case logger.Enabled(ctx, slog.LevelDebug):
 		return DebugLevel
+	case logger.Enabled(ctx, slog.LevelInfo):
+		return InfoLevel
+	case logger.Enabled(ctx, slog.LevelWarn):
+		return WarnLevel
+	case logger.Enabled(ctx, slog.LevelError):
+		return ErrorLevel
+	default:
+		return PanicLevel
 	}
 }
 

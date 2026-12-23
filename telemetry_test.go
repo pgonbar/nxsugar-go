@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"net"
 	"strings"
@@ -24,92 +23,6 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 )
-
-// fakeNexus is a Nexus server with one path, "test.": pushed tasks go to
-// whoever pulls, and results go back to whoever pushed.
-type fakeNexus struct {
-	tasks chan map[string]interface{}
-	mu    sync.Mutex
-	reply map[string]func(result, err interface{})
-}
-
-func startNexus(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = l.Close() })
-	b := &fakeNexus{tasks: make(chan map[string]interface{}, 10), reply: map[string]func(a, b interface{}){}}
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			go b.serve(c)
-		}
-	}()
-	return l.Addr().String()
-}
-
-func (b *fakeNexus) serve(c net.Conn) {
-	var wmu sync.Mutex
-	dec, enc := json.NewDecoder(c), json.NewEncoder(c)
-	for {
-		var req struct {
-			Id     uint64
-			Method string
-			Params map[string]interface{}
-		}
-		if dec.Decode(&req) != nil {
-			return
-		}
-		reply := func(result, err interface{}) {
-			m := map[string]interface{}{"jsonrpc": "2.0", "id": req.Id, "result": result}
-			if err != nil {
-				m["error"] = err
-			}
-			wmu.Lock()
-			defer wmu.Unlock()
-			_ = enc.Encode(m)
-		}
-		switch req.Method {
-		case "sys.version":
-			reply(map[string]interface{}{"version": "1.8.0"}, nil)
-		case "sys.login":
-			reply(map[string]interface{}{"connid": "c1"}, nil)
-		case "task.push":
-			b.mu.Lock()
-			id := fmt.Sprint("t", len(b.reply))
-			b.reply[id] = reply
-			b.mu.Unlock()
-			method := req.Params["method"].(string)
-			b.tasks <- map[string]interface{}{"taskid": id, "path": "test.", "method": strings.TrimPrefix(method, "test."), "params": req.Params["params"]}
-		case "task.pull":
-			go func() {
-				select {
-				case task := <-b.tasks:
-					reply(task, nil)
-				case <-time.After(30 * time.Millisecond):
-					reply(nil, map[string]interface{}{"code": ErrTimeout, "message": "Timeout"})
-				}
-			}()
-		case "task.result", "task.error":
-			b.mu.Lock()
-			answer := b.reply[req.Params["taskid"].(string)]
-			b.mu.Unlock()
-			if req.Method == "task.result" {
-				answer(req.Params["result"], nil)
-			} else {
-				answer(nil, map[string]interface{}{"code": req.Params["code"], "message": req.Params["message"]})
-			}
-			reply(true, nil)
-		default:
-			reply(nil, nil)
-		}
-	}
-}
 
 type syncBuffer struct {
 	mu sync.Mutex
@@ -162,8 +75,8 @@ func TestTaskTelemetry(t *testing.T) {
 	// It keeps the first MeterProvider that it sees: renew it for -count.
 	rpcOtel = nxotel.New("test", nxotel.Server)
 
-	addr := startNexus(t)
-	s := NewService("tcp://"+addr, "test", &ServiceOpts{Pulls: 1, MaxThreads: 2, PullTimeout: time.Second})
+	addr, _ := startNexus(t)
+	s := NewService("tcp://"+addr, "test", &ServiceOpts{Pulls: 1, MaxThreads: 2, PullTimeout: 30 * time.Millisecond})
 	s.SetUser("u")
 	s.SetPass("p")
 	s.SetStatsPeriod(time.Minute)
