@@ -10,6 +10,9 @@ import (
 	"time"
 )
 
+// queued is how long ago the pushed tasks say that they were created.
+const queued = 3 * time.Second
+
 // fakeNexus is a Nexus server: pushed tasks wait for whoever pulls their path,
 // results go back to whoever pushed, and rejected tasks return to the queue.
 type fakeNexus struct {
@@ -96,7 +99,7 @@ func (b *fakeNexus) serve(c net.Conn) {
 			id := fmt.Sprint("t", len(b.reply))
 			b.reply[id] = reply
 			b.mu.Unlock()
-			b.queue(full[:dot]) <- map[string]interface{}{"taskid": id, "path": full[:dot+1], "method": full[dot+1:], "params": req.Params["params"]}
+			b.queue(full[:dot]) <- map[string]interface{}{"taskid": id, "path": full[:dot+1], "method": full[dot+1:], "params": req.Params["params"], "creationTime": time.Now().Add(-queued).Format(time.RFC3339Nano)}
 		case "task.pull":
 			seconds, _ := req.Params["timeout"].(float64)
 			queue := b.queue(req.Params["prefix"].(string))

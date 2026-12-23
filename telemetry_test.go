@@ -92,6 +92,16 @@ func TestTaskTelemetry(t *testing.T) {
 		task.LogFields(map[string]interface{}{"error.type": "conflict"})
 		return nil, &JsonRpcErr{Cod: 42, Mess: "already there"}
 	})
+	s.AddMethod("own", func(*Task) (interface{}, *JsonRpcErr) {
+		return nil, &JsonRpcErr{Cod: 1, Mess: "out of stock"}
+	})
+	s.AddMethod("broken", func(task *Task) (interface{}, *JsonRpcErr) {
+		task.LogFields(map[string]interface{}{"error.type": "internal"})
+		return nil, &JsonRpcErr{Cod: 2, Mess: "disk full"}
+	})
+	s.AddMethod("empty", func(*Task) (interface{}, *JsonRpcErr) {
+		return nil, &JsonRpcErr{Cod: ErrInvalidParams}
+	})
 	s.AddMethod("panic", func(*Task) (interface{}, *JsonRpcErr) { panic("boom") })
 	if err := s.AddMethodSchema("strict", &Schema{Input: `{"type":"object","required":["id"]}`},
 		func(*Task) (interface{}, *JsonRpcErr) { return "ok", nil }); err != nil {
@@ -117,6 +127,9 @@ func TestTaskTelemetry(t *testing.T) {
 		{"ok", "test.ok", "", ""},
 		{"fail", "test.fail", "unauthorized", "-32010"},
 		{"refined", "test.refined", "conflict", "42"},
+		{"own", "test.own", "rejected", "1"},
+		{"broken", "test.broken", "internal", "2"},
+		{"empty", "test.empty", "invalid_input", "-32602"},
 		{"panic", "test.panic", "internal", "-32603"},
 		{"strict", "test.strict", "invalid_input", "-32602"},
 		{"missing", "_OTHER", "not_found", "-32601"},
@@ -156,8 +169,12 @@ func TestTaskTelemetry(t *testing.T) {
 	// A line must be understood without opening its fields.
 	for method, want := range map[string]string{
 		"test.ok":      "test.ok ok",
-		"test.fail":    "test.fail failed: no",
-		"test.refined": "test.refined failed: already there",
+		"test.fail":    "test.fail rejected: no",
+		"test.refined": "test.refined rejected: already there",
+		"test.own":     "test.own rejected: out of stock",
+		"test.broken":  "test.broken failed: disk full",
+		"test.empty":   "test.empty rejected: Invalid params",
+		"test.panic":   "test.panic failed: pkg: boom",
 	} {
 		if got := lines[method]["msg"]; got != want {
 			t.Errorf("%s: msg = %q, want %q", method, got, want)
@@ -181,12 +198,18 @@ func TestTaskTelemetry(t *testing.T) {
 	}
 
 	measures := map[string]map[string]string{}
+	waits := map[string]float64{}
 	var rm metricdata.ResourceMetrics
 	if err := reader.Collect(context.Background(), &rm); err != nil {
 		t.Fatal(err)
 	}
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
+			if m.Name == "nxsugar.tasks.wait.duration" {
+				for _, dp := range m.Data.(metricdata.Histogram[float64]).DataPoints {
+					waits[attrMap(dp.Attributes.ToSlice())["rpc.method"]] += dp.Sum
+				}
+			}
 			if m.Name != "rpc.server.call.duration" {
 				continue
 			}
@@ -206,8 +229,15 @@ func TestTaskTelemetry(t *testing.T) {
 			t.Errorf("%s: missing signal: log=%v span=%v metric=%v", tc.method, line != nil, sp.Name != "", meas != nil)
 			continue
 		}
+		wait, _ := line["nexus.wait_s"].(float64)
+		if low, high := queued.Seconds(), queued.Seconds()+1; wait < low || wait > high || waits[tc.spanMethod] != wait {
+			t.Errorf("%s: waited %v s in the log and %v s in the metric, want %v", tc.method, wait, waits[tc.spanMethod], low)
+		}
 		wantLevel, wantStatus := "INFO", codes.Unset
 		if tc.errorType != "" {
+			wantLevel = "WARN" // the service worked and said no
+		}
+		if tc.errorType == "internal" {
 			wantLevel, wantStatus = "ERROR", codes.Error
 		}
 		if line["level"] != wantLevel || sp.Status.Code != wantStatus {

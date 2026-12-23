@@ -32,6 +32,7 @@ type Task struct {
 	isMocked      bool
 	mockResponses []TaskMockResponse
 	responseCount uint64
+	wait          *float64 // seconds in the queue, if known
 }
 
 type TaskMockResponse struct {

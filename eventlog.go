@@ -23,14 +23,27 @@ package nxsugar
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net/url"
 	"sort"
+	"strings"
 )
+
+// urlProblem is what is wrong with a URL, without the URL: it may carry a
+// password.
+func urlProblem(err error) string {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err.Error()
+	}
+	return err.Error()
+}
 
 // Event names (event.name wire values) emitted by the framework.
 const (
 	// task.* — lifecycle of a served task.
-	EventTaskServe               = "task.serve" // Tipo A: one line per task, INFO served / ERROR failed
+	EventTaskServe               = "task.serve" // Tipo A: one line per task, INFO served / WARN rejected / ERROR failed
 	EventTaskPulled              = "task.pulled"
 	EventTaskTimeExceeded        = "task.time_exceeded"
 	EventTaskException           = "task.exception"
@@ -66,7 +79,7 @@ const (
 	EventSchemaMethodAddFailed  = "schema.method_add_failed"
 )
 
-// Error classes (error.type) used on framework lines: the same nine words as
+// Error classes (error.type) used on framework lines: the same words as
 // observability-go/logging and nxgo/nxotel.
 const (
 	errClassInvalidInput = "invalid_input"
@@ -81,7 +94,8 @@ const (
 //
 //   - event.name and path identify the line (path is the framework's routing
 //     identity; host-app lines carry service.name from the injected logger);
-//   - msg is static per emission site;
+//   - msg says what happened; errMsg, the reason, is added to it so that the
+//     line is understood on its own;
 //   - a non-empty errMsg renders the flat error group: error.type (the given
 //     class, falling back to "internal" at ERROR level when unset, no class
 //     below ERROR) + exception.message.
@@ -115,6 +129,9 @@ func logEvent(ctx context.Context, level, path, event, msg, errMsg, class string
 			attrs = append(attrs, slog.String("error.type", class))
 		}
 		attrs = append(attrs, slog.String("exception.message", errMsg))
+		if !strings.Contains(msg, errMsg) {
+			msg += ": " + errMsg
+		}
 	}
 	getLogger().LogAttrs(ctx, lvl, msg, attrs...)
 }

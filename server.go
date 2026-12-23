@@ -235,8 +235,9 @@ func (s *Server) Serve() error {
 	// Parse url
 	_, err := url.Parse(s.Url)
 	if err != nil {
+		cause := urlProblem(err)
 		err = fmt.Errorf("invalid nexus url (%s): %s", s.Url, err.Error())
-		logEvent(context.Background(), ErrorLevel, s.logPath, EventConfigInvalidURL, "invalid nexus url", err.Error(), errClassInvalidInput, ei.M{"type": "invalid_url", "url.full": s.Url})
+		logEvent(context.Background(), ErrorLevel, s.logPath, EventConfigInvalidURL, "invalid nexus url", cause, errClassInvalidInput, ei.M{"type": "invalid_url", "url.full": s.Url})
 		return err
 	}
 
@@ -256,8 +257,9 @@ func (s *Server) Serve() error {
 		if err == nxcli.ErrVersionIncompatible {
 			logEvent(context.Background(), WarnLevel, s.logPath, EventNexusVersionIncompatible, "incompatible nexus server version", "", "", ei.M{"type": "incompatible_version", "url.full": s.Url, "client_version": fmt.Sprint(nxcli.Version), "server_version": fmt.Sprint(s.nc.NexusVersion)})
 		} else {
+			cause := err.Error()
 			err = fmt.Errorf("can't connect to nexus server (%s): %s", s.Url, err.Error())
-			logEvent(context.Background(), ErrorLevel, s.logPath, EventNexusConnectionFailed, "connection to nexus failed", err.Error(), errClassConnection, ei.M{"type": "connection_error", "url.full": s.Url})
+			logEvent(context.Background(), ErrorLevel, s.logPath, EventNexusConnectionFailed, "connection to nexus failed", cause, errClassConnection, ei.M{"type": "connection_error", "url.full": s.Url})
 			return err
 		}
 	}
@@ -268,8 +270,9 @@ func (s *Server) Serve() error {
 	_, err = s.nc.Login(s.User, s.Pass)
 	s.connLock.Unlock()
 	if err != nil {
+		cause := err.Error()
 		err = fmt.Errorf("can't login to nexus server (%s) as (%s): %s", s.Url, s.User, err.Error())
-		logEvent(context.Background(), ErrorLevel, s.logPath, EventNexusLoginFailed, "nexus login failed", err.Error(), errClassUnauthorized, ei.M{"type": "login_error", "url.full": s.Url, "nexus.user": s.User})
+		logEvent(context.Background(), ErrorLevel, s.logPath, EventNexusLoginFailed, "nexus login failed", cause, errClassUnauthorized, ei.M{"type": "login_error", "url.full": s.Url, "nexus.user": s.User})
 
 		return err
 	}

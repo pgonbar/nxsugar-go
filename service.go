@@ -622,8 +622,9 @@ func (s *Service) Serve() error {
 	if !s.sharedConn {
 		_, err = url.Parse(s.Url)
 		if err != nil {
+			cause := urlProblem(err)
 			err = fmt.Errorf("invalid nexus url (%s): %s", s.Url, err.Error())
-			logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventConfigInvalidURL, "invalid nexus url", err.Error(), errClassInvalidInput, ei.M{"type": "invalid_url", "url.full": s.Url})
+			logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventConfigInvalidURL, "invalid nexus url", cause, errClassInvalidInput, ei.M{"type": "invalid_url", "url.full": s.Url})
 			return err
 		}
 	}
@@ -665,8 +666,9 @@ func (s *Service) Serve() error {
 			if err == nxcli.ErrVersionIncompatible {
 				logEvent(context.Background(), WarnLevel, s.Name+"/"+s.Path, EventNexusVersionIncompatible, "incompatible nexus server version", "", "", ei.M{"type": "incompatible_version", "url.full": s.Url, "client_version": fmt.Sprint(nxcli.Version), "server_version": fmt.Sprint(s.nc.NexusVersion)})
 			} else {
+				cause := err.Error()
 				err = fmt.Errorf("can't connect to nexus server (%s): %s", s.Url, err.Error())
-				logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventNexusConnectionFailed, "connection to nexus failed", err.Error(), errClassConnection, ei.M{"type": "connection_error", "url.full": s.Url})
+				logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventNexusConnectionFailed, "connection to nexus failed", cause, errClassConnection, ei.M{"type": "connection_error", "url.full": s.Url})
 				return err
 			}
 		}
@@ -678,8 +680,9 @@ func (s *Service) Serve() error {
 		_, err = s.nc.Login(s.User, s.Pass)
 		s.connLock.Unlock()
 		if err != nil {
+			cause := err.Error()
 			err = fmt.Errorf("can't login to nexus server (%s) as (%s): %s", s.Url, s.User, err.Error())
-			logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventNexusLoginFailed, "nexus login failed", err.Error(), errClassUnauthorized, ei.M{"type": "login_error", "url.full": s.Url, "nexus.user": s.User})
+			logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventNexusLoginFailed, "nexus login failed", cause, errClassUnauthorized, ei.M{"type": "login_error", "url.full": s.Url, "nexus.user": s.User})
 			return err
 		}
 		s.connId = s.nc.Id()
@@ -694,6 +697,7 @@ func (s *Service) Serve() error {
 	if s.threadsSem == nil {
 		s.threadsSem = newSemaphore(s.MaxThreads)
 	}
+	defer s.reportCapacity()()
 	nc := s.nc
 	for i := 1; i < s.Pulls+1; i++ {
 		go s.taskPull(i, nc)
@@ -755,7 +759,7 @@ func (s *Service) Serve() error {
 				nc.Close()
 			}
 			err = fmt.Errorf("graceful: timeout after %s", s.GracefulExit.String())
-			logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventNexusGracefulTimeout, "graceful stop timed out", err.Error(), errClassTimeout, ei.M{"type": "graceful_timeout", "graceful_exit_s": s.GracefulExit.Seconds()})
+			logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventNexusGracefulTimeout, "graceful stop timed out", "tasks still running after "+s.GracefulExit.String(), errClassTimeout, ei.M{"type": "graceful_timeout", "graceful_exit_s": s.GracefulExit.Seconds()})
 			return err
 		case <-nc.GetContext().Done(): // Nexus connection ended
 			// This case can only fire when the connection context is done,
@@ -769,7 +773,7 @@ func (s *Service) Serve() error {
 				return nil
 			}
 			err = fmt.Errorf("stop: nexus connection ended: %s", nc.GetContext().Err().Error())
-			logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventNexusConnectionEnded, "nexus connection ended", err.Error(), errClassConnection, ei.M{"type": "connection_ended"})
+			logEvent(context.Background(), ErrorLevel, s.Name+"/"+s.Path, EventNexusConnectionEnded, "nexus connection ended", nc.GetContext().Err().Error(), errClassConnection, ei.M{"type": "connection_ended"})
 			return err
 		}
 	}
@@ -849,6 +853,10 @@ func (s *Service) serveTask(n int, t *Task, m *method, known bool) {
 	}
 	ctx, call := start(extractTraceparent(t.Params), t.fullMethod())
 	t.Ctx = ctx
+	t.BindContext(ctx) // also for the calls that take no context
+	if wait, ok := recordWait(t, known); ok {
+		t.wait = &wait
+	}
 
 	// Sanitize params once; reused by all log statements below.
 	var params interface{}
@@ -981,16 +989,20 @@ func (s *Service) taskPanicked(n int, t *Task, r interface{}) {
 	if !ok {
 		err = fmt.Errorf("pkg: %v", r)
 	}
-	logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventTaskException, t.fullMethod()+" panicked: "+err.Error(), err.Error(), errClassInternal, ei.M{"type": "task_exception", "pull_index": n, "task_id": t.Id, "rpc.method": t.fullMethod(), "exception.type": fmt.Sprintf("%T", r), "exception.stacktrace": string(debug.Stack())})
+	logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventTaskException, t.fullMethod()+" panicked", err.Error(), errClassInternal, ei.M{"type": "task_exception", "pull_index": n, "task_id": t.Id, "rpc.method": t.fullMethod(), "exception.type": fmt.Sprintf("%T", r), "exception.stacktrace": string(debug.Stack())})
 	s.rejectTask(t, ErrInternal, err.Error())
 }
 
 // finishTask closes the telemetry of t and writes its canonical line: one
-// task.serve per task, INFO when it was served and ERROR when it failed.
+// task.serve per task, INFO when it was served, WARN when the service rejected
+// it and ERROR when something failed.
 func (s *Service) finishTask(n int, t *Task, m *method, call *nxotel.Call, params interface{}) {
 	fields := ei.M{"type": "task_completed", "pull_index": n, "task_id": t.Id, "rpc.method": t.fullMethod(), "user": t.User}
 	if m != nil && m.paramsInLogs {
 		fields["params"] = params
+	}
+	if t.wait != nil {
+		fields["nexus.wait_s"] = *t.wait
 	}
 	if m != nil && m.enableResponseResultLog && t.Tags["@local-response-result"] != nil {
 		fields["result"] = sanitizeAndView(t.Tags["@local-response-result"], m.redactParams, m.paramsMaxLen)
@@ -1018,9 +1030,16 @@ func (s *Service) finishTask(n int, t *Task, m *method, call *nxotel.Call, param
 	fields["rpc.status_code"] = strconv.Itoa(rpcErr.Cod)
 	reason := rpcErr.Mess
 	if reason == "" {
+		reason = ErrStr[rpcErr.Cod]
+	}
+	if reason == "" {
 		reason = rpcErr.Error()
 	}
-	logEvent(t.Ctx, ErrorLevel, s.Name+"/"+s.Path, EventTaskServe, t.fullMethod()+" failed: "+reason, rpcErr.Error(), errorType, fields)
+	level, outcome := ErrorLevel, " failed"
+	if nxotel.IsRejection(errorType) {
+		level, outcome = WarnLevel, " rejected"
+	}
+	logEvent(t.Ctx, level, s.Name+"/"+s.Path, EventTaskServe, t.fullMethod()+outcome, reason, errorType, fields)
 }
 
 // GetStats returns the service stats
