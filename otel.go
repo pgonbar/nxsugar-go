@@ -47,11 +47,20 @@ func recordWait(t *Task, known bool) (seconds float64, ok bool) {
 // it can run at once, until the returned function is called. A service that
 // stays near its limit makes its callers wait, although each task is fast.
 //
+// nxsugar.tasks.active is only what runs when it is read, so it misses the
+// tasks that start and end between two reads: nxsugar.tasks.peak has them.
+//
 // The threads in use do not tell this: a pull that waits for work takes one.
 func (s *Service) reportCapacity() (stop func()) {
 	meter := otel.Meter(otelScope)
 	active, err := meter.Int64ObservableUpDownCounter("nxsugar.tasks.active",
 		metric.WithDescription("Tasks that the service is running now."), metric.WithUnit("{task}"))
+	if err != nil {
+		otel.Handle(fmt.Errorf("nxsugar: %w", err))
+		return func() {}
+	}
+	peak, err := meter.Int64ObservableGauge("nxsugar.tasks.peak",
+		metric.WithDescription("Most tasks that the service ran at once since the previous report."), metric.WithUnit("{task}"))
 	if err != nil {
 		otel.Handle(fmt.Errorf("nxsugar: %w", err))
 		return func() {}
@@ -68,9 +77,10 @@ func (s *Service) reportCapacity() (stop func()) {
 	stats, threads := s.stats, s.threadsSem
 	reg, err := meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
 		o.ObserveInt64(active, int64(atomic.LoadUint64(&stats.TasksRunning)), path)
+		o.ObserveInt64(peak, int64(stats.takePeak()), path)
 		o.ObserveInt64(limit, int64(threads.Cap()), path)
 		return nil
-	}, active, limit)
+	}, active, peak, limit)
 	if err != nil {
 		otel.Handle(fmt.Errorf("nxsugar: %w", err))
 		return func() {}

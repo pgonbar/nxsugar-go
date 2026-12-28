@@ -199,6 +199,32 @@ type Stats struct {
 	TasksServed         uint64 `json:"tasks-served"`
 	TasksMethodNotFound uint64 `json:"tasks-method-not-found"`
 	TasksRunning        uint64 `json:"tasks-running"`
+
+	tasksPeak uint64 // most tasks at once since the last takePeak
+}
+
+// taskStarted counts a task as running until the returned function is called.
+func (st *Stats) taskStarted() (ended func()) {
+	st.raisePeak(atomic.AddUint64(&st.TasksRunning, 1))
+	return func() { atomic.AddUint64(&st.TasksRunning, ^uint64(0)) }
+}
+
+func (st *Stats) raisePeak(running uint64) {
+	for {
+		peak := atomic.LoadUint64(&st.tasksPeak)
+		if running <= peak || atomic.CompareAndSwapUint64(&st.tasksPeak, peak, running) {
+			return
+		}
+	}
+}
+
+// takePeak returns the most tasks that ran at once since the previous call. The
+// tasks that are still running count for the next one too.
+func (st *Stats) takePeak() uint64 {
+	peak := atomic.SwapUint64(&st.tasksPeak, 0)
+	running := atomic.LoadUint64(&st.TasksRunning)
+	st.raisePeak(running)
+	return max(peak, running)
 }
 
 /*
@@ -841,8 +867,7 @@ func (s *Service) taskPull(n int, nc *nexus.NexusConn) {
 // measure and one task.serve line that agree. m is nil when the method does not
 // exist; known tells whether t.Method is one of the declared methods.
 func (s *Service) serveTask(n int, t *Task, m *method, known bool) {
-	atomic.AddUint64(&s.stats.TasksRunning, 1)
-	defer atomic.AddUint64(&s.stats.TasksRunning, ^uint64(0))
+	defer s.stats.taskStarted()()
 
 	if t.Tags == nil {
 		t.Tags = map[string]interface{}{}

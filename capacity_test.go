@@ -3,6 +3,7 @@ package nxsugar
 import (
 	"context"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,11 +30,14 @@ func TestCapacityMetrics(t *testing.T) {
 		out := map[string]int64{}
 		for _, sm := range rm.ScopeMetrics {
 			for _, m := range sm.Metrics {
-				sum, ok := m.Data.(metricdata.Sum[int64])
-				if !ok {
-					continue
+				var points []metricdata.DataPoint[int64]
+				switch data := m.Data.(type) {
+				case metricdata.Sum[int64]:
+					points = data.DataPoints
+				case metricdata.Gauge[int64]:
+					points = data.DataPoints
 				}
-				for _, dp := range sum.DataPoints {
+				for _, dp := range points {
 					if p, _ := dp.Attributes.Value("nexus.path"); p.AsString() != "test" {
 						t.Errorf("%s: nexus.path = %q", m.Name, p.AsString())
 					}
@@ -78,6 +82,21 @@ func TestCapacityMetrics(t *testing.T) {
 	close(release)
 	waitFor(0)
 
+	// Tasks that start and end between two reads are in the peak, once.
+	read()
+	if _, err := client.TaskPush("test.slow", nil, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(5 * time.Second); atomic.LoadUint64(&s.stats.TasksRunning) > 0 && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	if got := read(); got["nxsugar.tasks.active"] != 0 || got["nxsugar.tasks.peak"] != 1 {
+		t.Errorf("after a short task: %v, want 0 active and a peak of 1", got)
+	}
+	if got := read(); got["nxsugar.tasks.peak"] != 0 {
+		t.Errorf("without tasks: %v, want a peak of 0", got)
+	}
+
 	s.Stop()
 	select {
 	case err := <-done:
@@ -89,5 +108,24 @@ func TestCapacityMetrics(t *testing.T) {
 	}
 	if got := read(); len(got) != 0 {
 		t.Errorf("a stopped service still reports %v", got)
+	}
+}
+
+// TestPeakKeepsRunningTasks: a task that is still running counts in each report.
+func TestPeakKeepsRunningTasks(t *testing.T) {
+	st := &Stats{}
+	first, second := st.taskStarted(), st.taskStarted()
+	first()
+	for i, want := range []uint64{2, 1, 1} {
+		if got := st.takePeak(); got != want {
+			t.Errorf("report %d: peak = %d, want %d", i, got, want)
+		}
+	}
+	second()
+	if got := st.takePeak(); got != 1 {
+		t.Errorf("peak = %d, want 1: it ran after the previous report", got)
+	}
+	if got := st.takePeak(); got != 0 {
+		t.Errorf("peak = %d, want 0", got)
 	}
 }
