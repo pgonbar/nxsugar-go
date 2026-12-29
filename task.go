@@ -3,12 +3,12 @@ package nxsugar
 import (
 	"context"
 	"fmt"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/jaracil/ei"
 	nexus "github.com/nayarsystems/nxgo/nxcore"
+	"github.com/nayarsystems/observability-go/logging"
 )
 
 type NexusConn struct {
@@ -27,12 +27,11 @@ type Task struct {
 	//   t.GetConn().TaskPushCtx(t.Ctx, ...)
 	Ctx           context.Context `json:"-"`
 	Service       *Service        `json:"-"`
-	logFieldsMu   sync.Mutex
-	logFields     map[string]interface{}
 	isMocked      bool
 	mockResponses []TaskMockResponse
 	responseCount uint64
 	wait          *float64 // seconds in the queue, if known
+	outcome       *logging.Outcome
 }
 
 type TaskMockResponse struct {
@@ -118,7 +117,7 @@ func (t *Task) Log(level string, message string, args ...interface{}) {
 }
 
 // LogWithFields is [Task.Log] with some custom fields. To add fields to the
-// final line of the task, use [Task.LogFields].
+// final line of the task, use logging.AddFinal.
 func (t *Task) LogWithFields(level string, fields map[string]interface{}, message string, args ...interface{}) {
 	all := map[string]interface{}{"task_id": t.Id, "rpc.method": t.fullMethod()}
 	for k, v := range fields {

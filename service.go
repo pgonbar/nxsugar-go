@@ -20,6 +20,8 @@ import (
 	nxcli "github.com/nayarsystems/nxgo"
 	nexus "github.com/nayarsystems/nxgo/nxcore"
 	"github.com/nayarsystems/nxgo/nxotel"
+	"github.com/nayarsystems/observability-go/logging"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 /*
@@ -877,6 +879,7 @@ func (s *Service) serveTask(n int, t *Task, m *method, known bool) {
 		start = rpcOtel.StartUnknown
 	}
 	ctx, call := start(extractTraceparent(t.Params), t.fullMethod())
+	ctx, t.outcome = logging.WithOutcome(ctx)
 	t.Ctx = ctx
 	t.BindContext(ctx) // also for the calls that take no context
 	if wait, ok := recordWait(t, known); ok {
@@ -967,7 +970,7 @@ func (s *Service) runTask(t *Task, m *method, params interface{}) {
 		if m.paramsInLogs {
 			fields["params"] = params
 		}
-		for k, v := range t.mergedLogFields() {
+		for k, v := range t.outcome.Fields() {
 			fields[k] = v
 		}
 		logEvent(t.Ctx, WarnLevel, s.Name+"/"+s.Path, EventTaskTimeExceeded, "task serving exceeded time limit", "", "", fields)
@@ -1020,7 +1023,8 @@ func (s *Service) taskPanicked(n int, t *Task, r interface{}) {
 
 // finishTask closes the telemetry of t and writes its canonical line: one
 // task.serve per task, INFO when it was served, WARN when the service rejected
-// it and ERROR when something failed.
+// it or did only a part of it (see logging.Incomplete), and ERROR when something
+// failed.
 func (s *Service) finishTask(n int, t *Task, m *method, call *nxotel.Call, params interface{}) {
 	fields := ei.M{"type": "task_completed", "pull_index": n, "task_id": t.Id, "rpc.method": t.fullMethod(), "user": t.User}
 	if m != nil && m.paramsInLogs {
@@ -1032,16 +1036,30 @@ func (s *Service) finishTask(n int, t *Task, m *method, call *nxotel.Call, param
 	if m != nil && m.enableResponseResultLog && t.Tags["@local-response-result"] != nil {
 		fields["result"] = sanitizeAndView(t.Tags["@local-response-result"], m.redactParams, m.paramsMaxLen)
 	}
-	// Business fields accumulated by the handler via Task.LogFields. Its
-	// error.type refines the class derived from the JSON-RPC code.
-	merged := t.mergedLogFields()
+	rpcErr, _ := t.Tags["@local-response-error"].(*JsonRpcErr)
+	// What the handler, or the code that it calls, told with logging.AddFinal and
+	// logging.Incomplete. Its error.type refines the class derived from the
+	// JSON-RPC code.
+	merged, incomplete, cause := t.outcome.Close(rpcErr != nil)
 	class, refined := merged["error.type"]
 	delete(merged, "error.type")
 	for k, v := range merged {
 		fields[k] = v
 	}
 
-	rpcErr, _ := t.Tags["@local-response-error"].(*JsonRpcErr)
+	if incomplete != "" {
+		// The caller got its answer, so it is not an error of the call.
+		call.SetAttributes(attribute.String(logging.AttrOutcome, logging.OutcomeIncomplete))
+		fields["duration_s"] = call.End(nil).Seconds()
+		if refined {
+			fields["error.type"] = class
+		}
+		if cause != nil {
+			fields["error.type"], fields["exception.message"] = nxotel.ErrorType(cause), cause.Error()
+		}
+		logEvent(t.Ctx, WarnLevel, s.Name+"/"+s.Path, EventTaskServe, t.fullMethod()+" incomplete: "+incomplete, "", "", fields)
+		return
+	}
 	if rpcErr == nil {
 		fields["duration_s"] = call.End(nil).Seconds()
 		logEvent(t.Ctx, InfoLevel, s.Name+"/"+s.Path, EventTaskServe, t.fullMethod()+" ok", "", "", fields)

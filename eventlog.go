@@ -14,8 +14,9 @@ package nxsugar
 // window. A future release removes `type` once dashboards and consumers have
 // moved to event.name.
 //
-// The names are literals: this package deliberately does not depend on
-// observability-go.
+// The names are literals. From observability-go, this package only uses
+// logging.Outcome, so that the code called by a task can tell its final line how
+// it went without knowing that it is a task.
 //
 // The legacy public API (Log/LogWithFields/LogWithFieldsCtx) is kept
 // unchanged for host applications: it predates event.name and remains the
@@ -43,7 +44,7 @@ func urlProblem(err error) string {
 // Event names (event.name wire values) emitted by the framework.
 const (
 	// task.* — lifecycle of a served task.
-	EventTaskServe               = "task.serve" // Tipo A: one line per task, INFO served / WARN rejected / ERROR failed
+	EventTaskServe               = "task.serve" // Tipo A: one line per task, INFO ok / WARN incomplete or rejected / ERROR failed
 	EventTaskPulled              = "task.pulled"
 	EventTaskTimeExceeded        = "task.time_exceeded"
 	EventTaskException           = "task.exception"

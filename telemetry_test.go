@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/nayarsystems/nxgo/nxcore"
 	"github.com/nayarsystems/nxgo/nxotel"
+	"github.com/nayarsystems/observability-go/logging"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -85,18 +87,27 @@ func TestTaskTelemetry(t *testing.T) {
 		seenPath = task.Path + task.Method
 		return "ok", nil
 	})
+	s.AddMethod("partial", func(task *Task) (interface{}, *JsonRpcErr) {
+		logging.AddFinal(task.Ctx, logging.Fields{"pending": 9, "asked": 3, "sent": 1})
+		logging.Incomplete(context.WithoutCancel(task.Ctx), "2 of 3 not sent", errors.New("no route"), logging.Fields{"pending": 2})
+		return true, nil
+	})
+	s.AddMethod("partial_fail", func(task *Task) (interface{}, *JsonRpcErr) {
+		logging.Incomplete(task.Ctx, "2 of 3 not sent", nil)
+		return nil, &JsonRpcErr{Cod: ErrInternal, Mess: "disk full"}
+	})
 	s.AddMethod("fail", func(*Task) (interface{}, *JsonRpcErr) {
 		return nil, &JsonRpcErr{Cod: ErrPermissionDenied, Mess: "no"}
 	})
 	s.AddMethod("refined", func(task *Task) (interface{}, *JsonRpcErr) {
-		task.LogFields(map[string]interface{}{"error.type": "conflict"})
+		logging.AddFinal(task.Ctx, logging.Fields{"error.type": "conflict"})
 		return nil, &JsonRpcErr{Cod: 42, Mess: "already there"}
 	})
 	s.AddMethod("own", func(*Task) (interface{}, *JsonRpcErr) {
 		return nil, &JsonRpcErr{Cod: 1, Mess: "out of stock"}
 	})
 	s.AddMethod("broken", func(task *Task) (interface{}, *JsonRpcErr) {
-		task.LogFields(map[string]interface{}{"error.type": "internal"})
+		logging.AddFinal(task.Ctx, logging.Fields{"error.type": "internal"})
 		return nil, &JsonRpcErr{Cod: 2, Mess: "disk full"}
 	})
 	s.AddMethod("empty", func(*Task) (interface{}, *JsonRpcErr) {
@@ -125,6 +136,8 @@ func TestTaskTelemetry(t *testing.T) {
 		status     string
 	}{
 		{"ok", "test.ok", "", ""},
+		{"partial", "test.partial", "", ""}, // the caller sees no error
+		{"partial_fail", "test.partial_fail", "internal", "-32603"},
 		{"fail", "test.fail", "unauthorized", "-32010"},
 		{"refined", "test.refined", "conflict", "42"},
 		{"own", "test.own", "rejected", "1"},
@@ -169,12 +182,15 @@ func TestTaskTelemetry(t *testing.T) {
 	// A line must be understood without opening its fields.
 	for method, want := range map[string]string{
 		"test.ok":      "test.ok ok",
-		"test.fail":    "test.fail rejected: no",
-		"test.refined": "test.refined rejected: already there",
-		"test.own":     "test.own rejected: out of stock",
-		"test.broken":  "test.broken failed: disk full",
-		"test.empty":   "test.empty rejected: Invalid params",
-		"test.panic":   "test.panic failed: pkg: boom",
+		"test.partial": "test.partial incomplete: 2 of 3 not sent",
+		// The failure wins.
+		"test.partial_fail": "test.partial_fail failed: disk full",
+		"test.fail":         "test.fail rejected: no",
+		"test.refined":      "test.refined rejected: already there",
+		"test.own":          "test.own rejected: out of stock",
+		"test.broken":       "test.broken failed: disk full",
+		"test.empty":        "test.empty rejected: Invalid params",
+		"test.panic":        "test.panic failed: pkg: boom",
 	} {
 		if got := lines[method]["msg"]; got != want {
 			t.Errorf("%s: msg = %q, want %q", method, got, want)
@@ -182,6 +198,14 @@ func TestTaskTelemetry(t *testing.T) {
 	}
 	if n := len(logs.served(t)); n != len(cases) {
 		t.Errorf("got %d task.serve lines, want %d", n, len(cases))
+	}
+
+	if l := lines["test.partial"]; l["outcome"] != "incomplete" || l["sent"] != 1.0 || l["asked"] != 3.0 || l["pending"] != 2.0 ||
+		l["exception.message"] != "no route" || l["error.type"] == nil {
+		t.Errorf("incomplete line = %v", l)
+	}
+	if l := lines["test.partial_fail"]; l["outcome"] != nil {
+		t.Errorf("failed line = %v", l)
 	}
 
 	byID := map[trace.SpanID]tracetest.SpanStub{}
@@ -223,6 +247,16 @@ func TestTaskTelemetry(t *testing.T) {
 		}
 	}
 
+	for method, m := range measures {
+		want := ""
+		if method == "test.partial" {
+			want = logging.OutcomeIncomplete
+		}
+		if span := attrMap(server[method].Attributes)["outcome"]; m["outcome"] != want || span != want {
+			t.Errorf("%s: outcome of the metric = %q, of the span = %q, want %q", method, m["outcome"], span, want)
+		}
+	}
+
 	for _, tc := range cases {
 		line, sp, meas := lines["test."+tc.method], server[tc.spanMethod], measures[tc.spanMethod]
 		if line == nil || sp.Name == "" || meas == nil {
@@ -239,6 +273,10 @@ func TestTaskTelemetry(t *testing.T) {
 		}
 		if tc.errorType == "internal" {
 			wantLevel, wantStatus = "ERROR", codes.Error
+		}
+		if line["outcome"] == logging.OutcomeIncomplete {
+			wantLevel = "WARN"
+			delete(line, "error.type") // of the part not done, only in the log
 		}
 		if line["level"] != wantLevel || sp.Status.Code != wantStatus {
 			t.Errorf("%s: level=%v status=%v", tc.method, line["level"], sp.Status.Code)
