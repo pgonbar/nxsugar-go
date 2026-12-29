@@ -1071,7 +1071,11 @@ func (s *Service) finishTask(n int, t *Task, m *method, call *nxotel.Call, param
 	}
 	fields["duration_s"] = call.EndWithType(rpcErr, errorType).Seconds()
 	fields["rpc.status_code"] = strconv.Itoa(rpcErr.Cod)
-	reason := rpcErr.Mess
+	// The reason that the handler gave for the log, which the caller does not get.
+	reason, _ := merged["error.reason"].(string)
+	if reason == "" {
+		reason = rpcErr.Mess
+	}
 	if reason == "" {
 		reason = ErrStr[rpcErr.Cod]
 	}

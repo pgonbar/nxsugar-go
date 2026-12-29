@@ -107,7 +107,7 @@ func TestTaskTelemetry(t *testing.T) {
 		return nil, &JsonRpcErr{Cod: 1, Mess: "out of stock"}
 	})
 	s.AddMethod("broken", func(task *Task) (interface{}, *JsonRpcErr) {
-		logging.AddFinal(task.Ctx, logging.Fields{"error.type": "internal"})
+		logging.AddFinal(task.Ctx, logging.Fields{"error.type": "internal", "error.reason": "save it: disk full"})
 		return nil, &JsonRpcErr{Cod: 2, Mess: "disk full"}
 	})
 	s.AddMethod("empty", func(*Task) (interface{}, *JsonRpcErr) {
@@ -188,7 +188,7 @@ func TestTaskTelemetry(t *testing.T) {
 		"test.fail":         "test.fail rejected: no",
 		"test.refined":      "test.refined rejected: already there",
 		"test.own":          "test.own rejected: out of stock",
-		"test.broken":       "test.broken failed: disk full",
+		"test.broken":       "test.broken failed: save it: disk full",
 		"test.empty":        "test.empty rejected: Invalid params",
 		"test.panic":        "test.panic failed: pkg: boom",
 	} {
